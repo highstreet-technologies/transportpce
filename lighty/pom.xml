@@ -31,6 +31,65 @@
 
   <dependencyManagement>
     <dependencies>
+      <!-- Security overrides (Trivy image scan 2026-12): minimum Central-available
+           versions that clear all reported CVEs for the tpce lighty distribution.
+           Keep BEFORE the models import so these win over any BOM-managed pin.
+           Jetty stays on 9.4.58 (last published 9.4.x on Central) - the Jetty
+           findings require a 10/11/12 major migration and remain an accepted risk. -->
+      <dependency>
+        <groupId>io.netty</groupId>
+        <artifactId>netty-bom</artifactId>
+        <version>4.2.17.Final</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>com.fasterxml.jackson</groupId>
+        <artifactId>jackson-bom</artifactId>
+        <version>2.21.7</version>
+        <type>pom</type>
+        <scope>import</scope>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcprov-jdk18on</artifactId>
+        <version>1.85</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcpkix-jdk18on</artifactId>
+        <version>1.85</version>
+      </dependency>
+      <dependency>
+        <groupId>org.bouncycastle</groupId>
+        <artifactId>bcutil-jdk18on</artifactId>
+        <version>1.85</version>
+      </dependency>
+      <dependency>
+        <groupId>com.rabbitmq</groupId>
+        <artifactId>amqp-client</artifactId>
+        <version>5.38.0</version>
+      </dependency>
+      <dependency>
+        <groupId>org.xerial.snappy</groupId>
+        <artifactId>snappy-java</artifactId>
+        <version>1.1.10.9</version>
+      </dependency>
+      <dependency>
+        <groupId>at.yawk.lz4</groupId>
+        <artifactId>lz4-java</artifactId>
+        <version>1.11.4</version>
+      </dependency>
+      <dependency>
+        <groupId>com.google.guava</groupId>
+        <artifactId>guava</artifactId>
+        <version>33.7.2-jre</version>
+      </dependency>
+      <dependency>
+        <groupId>org.apache.logging.log4j</groupId>
+        <artifactId>log4j-api</artifactId>
+        <version>2.25.5</version>
+      </dependency>
       <dependency>
         <groupId>org.opendaylight.transportpce.models</groupId>
         <artifactId>transportpce-models-artifacts</artifactId>
@@ -152,6 +211,33 @@
       <version>${transportpce.version}</version>
     </dependency>
     <!-- TPCE bundles - END -->
+    <!-- Security overrides (Trivy image scan 2026-12): declared as direct
+         dependencies because dependencyManagement alone does not reliably
+         override these two transitive pins (snappy via kafka-clients,
+         log4j via the lighty-app-parent). Note snappy-java's groupId is the
+         legacy org.xerial.snappy (not org.xerial). log4j api/core/binding
+         must stay version-aligned. -->
+    <dependency>
+      <groupId>org.xerial.snappy</groupId>
+      <artifactId>snappy-java</artifactId>
+      <version>1.1.10.9</version>
+      <scope>runtime</scope>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-api</artifactId>
+      <version>2.25.5</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-core</artifactId>
+      <version>2.25.5</version>
+    </dependency>
+    <dependency>
+      <groupId>org.apache.logging.log4j</groupId>
+      <artifactId>log4j-slf4j2-impl</artifactId>
+      <version>2.25.5</version>
+    </dependency>
     <dependency>
       <groupId>io.lighty.modules</groupId>
       <artifactId>lighty-netconf-sb</artifactId>

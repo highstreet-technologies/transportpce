@@ -1,8 +1,10 @@
 # Java 21 JRE Alpine base image — minimal footprint, no Karaf needed
 FROM ${java.base.image}
 
-# Install required packages
-RUN apk update && apk --no-cache add bash curl
+# Install required packages and upgrade all OS packages to the latest
+# security-patched versions (base image tags can lag behind Alpine security
+# fixes, so an explicit upgrade is required to clear Trivy OS findings)
+RUN apk update && apk --no-cache add bash curl && apk --no-cache upgrade
 
 ENV JAVA_HOME /opt/java
 ENV TPCE_HOME /opt/transportpce
