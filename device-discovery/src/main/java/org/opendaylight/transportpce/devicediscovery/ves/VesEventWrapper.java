@@ -252,5 +252,15 @@ public class VesEventWrapper {
         public String getValue() {
             return value;
         }
+
+
+        @Override
+        public String toString() {
+            return "UuidGenData{" +
+                    "uuid='" + uuid + '\'' +
+                    ", key='" + key + '\'' +
+                    ", value='" + value + '\'' +
+                    '}';
+        }
     }
 }

@@ -101,7 +101,8 @@ public class NetConfTopologyListener implements DataTreeChangeListener<Node> {
                     .getNetconfNode();
             switch (rootNode.modificationType()) {
                 case DELETE:
-                    NodeDatamodelType type = portMapping.getNode(nodeId).getDatamodelType();
+                    var node = portMapping.getNode(nodeId);
+                    NodeDatamodelType type = node != null ? node.getDatamodelType() : null;
                     if (type != null && type.getName().equalsIgnoreCase("OPENCONFIG")) {
                         if (this.networkModelService.deleteOpenConfignode(nodeId)) {
                             onDeviceDisConnected(nodeId);

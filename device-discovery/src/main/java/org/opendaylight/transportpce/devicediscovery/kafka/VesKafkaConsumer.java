@@ -127,7 +127,8 @@ public class VesKafkaConsumer {
 
     private void handleUuidChange(String key, VesEventWrapper wrapper) throws InvalidObjectException {
         var data = wrapper.getUuidGenData();
-        this.topologyWriter.updateLinkUuid(data.getValue(),data.getUuid());
+        LOG.debug("handle uuid change for {}", data);
+        this.topologyWriter.updateLinkUuid(data.getValue(), data.getUuid());
     }
 
     private void handleConnectionStateChange(String key, VesEventWrapper wrapper) {
