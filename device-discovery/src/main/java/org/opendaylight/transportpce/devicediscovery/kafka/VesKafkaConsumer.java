@@ -45,13 +45,14 @@ public class VesKafkaConsumer {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private KafkaConsumer<String, VesEventWrapper> consumer;
+    private boolean ready;
 
     public VesKafkaConsumer(TransportPceConfig config, TopologyWriter topologyWriter,
             AbstractTopologyRestconfClient restconfClient) {
         this.config = config;
         this.topologyWriter = topologyWriter;
         this.restconfClient = restconfClient;
-
+        this.ready = false;
     }
 
 
@@ -80,6 +81,7 @@ public class VesKafkaConsumer {
     }
 
     private void pollLoop() {
+        this.ready = true;
         while (running.get()) {
             try {
                 var records = consumer.poll(Duration.ofMillis(1000));
@@ -96,6 +98,7 @@ public class VesKafkaConsumer {
             consumer.close();
         }
         LOG.info("Kafka consumer stopped");
+        this.ready = false;
     }
 
     private void processRecord(String key, VesEventWrapper value) {
@@ -111,11 +114,9 @@ public class VesKafkaConsumer {
             if (wrapper.isConnectionStateChangeNotification()) {
                 this.handleConnectionStateChange(key, wrapper);
             } else if (wrapper.isUuidGenNotification() && wrapper.changeIdentifierIs(
-                    "org.opendaylight.yang.gen.v1.urn.ietf.params.xml.ns.yang.ietf.network.topology.rev180226.networks.network.Link"))
-            {
+                    "org.opendaylight.yang.gen.v1.urn.ietf.params.xml.ns.yang.ietf.network.topology.rev180226.networks.network.Link")) {
                 this.handleUuidChange(key, wrapper);
-            }
-            else{
+            } else {
                 LOG.debug("VES event discarded for key={}", key);
             }
 
@@ -189,5 +190,9 @@ public class VesKafkaConsumer {
         running.set(false);
         executor.shutdown();
         LOG.info("Kafka consumer stop requested");
+    }
+
+    public boolean isReady() {
+        return this.ready;
     }
 }

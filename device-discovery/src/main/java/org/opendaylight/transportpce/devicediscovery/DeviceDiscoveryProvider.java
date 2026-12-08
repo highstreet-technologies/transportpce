@@ -93,4 +93,11 @@ public class DeviceDiscoveryProvider implements AutoCloseable {
     public TransportPceConfig getConfig() {
         return config;
     }
+
+    public boolean isConsumerReady() {
+        if(this.kafkaConsumer==null){
+            return false;
+        }
+        return this.kafkaConsumer.isReady();
+    }
 }

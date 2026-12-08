@@ -337,6 +337,21 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
 
     @Override
     protected boolean initProcedure() {
+
+        int i=10;
+        while(i-->0){
+            // wait for kafka consumer to be ready
+            if(this.deviceDiscoveryProvider.isConsumerReady()){
+                break;
+            }
+            try{
+                Thread.sleep(1000);
+            }
+            catch (InterruptedException e){
+                LOG.error("unable to wait for kafka: ",e);
+                Thread.currentThread().interrupt();
+            }
+        }
         // Preload data from JSON files into MDSAL (if configured)
         if (config.isPreloadEnabled()) {
             LOG.info("Starting data preload from {} ...", config.getPreloadDir());
