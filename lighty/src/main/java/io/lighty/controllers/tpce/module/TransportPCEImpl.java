@@ -338,17 +338,16 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
     @Override
     protected boolean initProcedure() {
 
-        int i=10;
-        while(i-->0){
+        int waitForIt = 10;
+        while (waitForIt-- > 0) {
             // wait for kafka consumer to be ready
-            if(this.deviceDiscoveryProvider.isConsumerReady()){
+            if (this.deviceDiscoveryProvider.isConsumerReady()) {
                 break;
             }
-            try{
+            try {
                 Thread.sleep(1000);
-            }
-            catch (InterruptedException e){
-                LOG.error("unable to wait for kafka: ",e);
+            } catch (InterruptedException e) {
+                LOG.error("unable to wait for kafka: ", e);
                 Thread.currentThread().interrupt();
             }
         }
