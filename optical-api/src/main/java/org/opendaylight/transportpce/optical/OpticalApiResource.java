@@ -31,6 +31,7 @@ import org.opendaylight.transportpce.optical.model.DataproviderOutput;
 import org.opendaylight.transportpce.optical.model.DataproviderOutputPagination;
 import org.opendaylight.transportpce.optical.model.DataproviderOutputWrapper;
 import org.opendaylight.transportpce.optical.model.LinkMatchFilter;
+import org.opendaylight.transportpce.optical.model.ServiceLogMatchFilter;
 import org.opendaylight.transportpce.optical.model.ServiceMatchFilter;
 import org.opendaylight.yang.gen.v1.http.org.openroadm.service.rev250110.service.list.Services;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.portmapping.rev250905.Network;
@@ -235,6 +236,77 @@ public class OpticalApiResource {
                         Uint64.valueOf(total))));
     }
 
+    /**
+     * Filtered, paginated service log query in the odlux dataprovider envelope.
+     * One log entry per asynchronous service request (create, delete, ...) with
+     * its current state; entries inside data are RFC7951-serialized like the GET
+     * endpoints and /restconf/data.
+     */
+    @POST
+    @Path("/read-service-log")
+    @Produces(MediaType.APPLICATION_JSON)
+    @Consumes(MediaType.APPLICATION_JSON)
+    public DataproviderOutputWrapper getServiceLog(DataproviderInputWrapper inputWrapper) {
+        var entries = this.getAllServiceLogEntries();
+        var input = inputWrapper.getInput();
+        final var pagination = input != null ? input.getPagination() : null;
+        long pageSize = pagination != null ? pagination.getSize().longValue() : 20;
+        long offset = pagination != null ? (pagination.getPage().longValue() - 1) * pageSize : 0;
+        long page = offset / pageSize + 1;
+
+        LOG.info("found {} service log entries. filtering...", entries.size());
+        final var result = entries.stream()
+                .filter(e -> ServiceLogMatchFilter.matchFilter(e, input != null ? input.getFilter() : null))
+                .sorted(new ServiceLogDataProviderComparator(input != null ? input.getSortorder() : null))
+                .toList();
+        long total = result.size();
+        LOG.info("found {} service log entries for filter {}", total, input != null ? input.getFilter() : null);
+
+        // serialize each log entry with the RFC7951 serializer (same wire format
+        // as /restconf/data) and embed the resulting JSON tree into the
+        // dataprovider envelope
+        List<JsonNode> data = result.stream().skip(offset).limit(pageSize).map(e -> {
+                    try {
+                        return MAPPER.readTree(serializeServiceLogEntry(e));
+                    } catch (IOException ex) {
+                        throw new RuntimeException(ex);
+                    }
+                })
+                .toList();
+
+        return new DataproviderOutputWrapper(new DataproviderOutput(
+                data,
+                new DataproviderOutputPagination(Uint64.valueOf(page), Uint32.valueOf(pageSize),
+                        Uint64.valueOf(total))));
+    }
+
+    /**
+     * Current service request queue status as a bare RFC7951 object: whether a
+     * service request is in flight and how many requests are waiting.
+     */
+    @GET
+    @Path("/queue-status")
+    @Produces(MediaType.APPLICATION_JSON)
+    public String getQueueStatus() {
+        DataObjectIdentifier<org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog
+                .rev261209.ServiceQueue> queueIID = DataObjectIdentifier.builder(
+                org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                        .ServiceQueue.class).build();
+        try (ReadTransaction readTx = dataBroker.newReadOnlyTransaction()) {
+            var queue = readTx.read(LogicalDatastoreType.OPERATIONAL, queueIID).get().orElse(null);
+            if (queue == null) {
+                // queue status container not written yet (no request since startup)
+                return "{}";
+            }
+            return Rfc7951Serializer.unwrapSingleElement(
+                    serializer.serializeDataObject(queueIID, queue));
+        } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException("Failed to read service queue status: ", e);
+        } catch (IOException e) {
+            throw new IllegalStateException("Failed to serialize service queue status", e);
+        }
+    }
+
     private List<Services> getAllServices() {
         var serviceListIID = DataObjectIdentifier.builder(
                 org.opendaylight.yang.gen.v1.http.org.openroadm.service.rev250110.ServiceList.class)
@@ -246,6 +318,22 @@ public class OpticalApiResource {
             return services != null ? new ArrayList<>(services.values()) : Collections.emptyList();
         } catch (InterruptedException | ExecutionException e) {
             throw new IllegalStateException("Failed to read services: ", e);
+        }
+    }
+
+    private List<org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+            .service.logs.ServiceLog> getAllServiceLogEntries() {
+        var serviceLogsIID = DataObjectIdentifier.builder(
+                org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                        .ServiceLogs.class)
+                .build();
+
+        try (ReadTransaction readTx = dataBroker.newReadOnlyTransaction()) {
+            var result = readTx.read(LogicalDatastoreType.OPERATIONAL, serviceLogsIID).get().orElse(null);
+            var entries = result != null ? result.getServiceLog() : null;
+            return entries != null ? new ArrayList<>(entries.values()) : Collections.emptyList();
+        } catch (InterruptedException | ExecutionException e) {
+            throw new IllegalStateException("Failed to read service log entries: ", e);
         }
     }
 
@@ -316,6 +404,22 @@ public class OpticalApiResource {
                 .build();
         return Rfc7951Serializer.unwrapSingleElement(
                 serializer.serializeDataObject(identifier, service));
+    }
+
+    private String serializeServiceLogEntry(
+            org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                    .service.logs.ServiceLog entry) throws IOException {
+        DataObjectIdentifier<org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog
+                .rev261209.service.logs.ServiceLog> identifier = DataObjectIdentifier.builder(
+                org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                        .ServiceLogs.class)
+                .child(org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                                .service.logs.ServiceLog.class,
+                        new org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                                .service.logs.ServiceLogKey(entry.getLogId()))
+                .build();
+        return Rfc7951Serializer.unwrapSingleElement(
+                serializer.serializeDataObject(identifier, entry));
     }
 
     private static String joinArray(List<String> entries) {

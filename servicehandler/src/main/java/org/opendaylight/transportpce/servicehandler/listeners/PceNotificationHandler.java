@@ -118,13 +118,15 @@ public class PceNotificationHandler implements PceListener {
         if (!checkStatus(notification)) {
             if (serviceFeasiblity) {
                 // feasibility check terminates here; no renderer tail follows
-                notifyRequestCompleted(notification.getServiceName());
+                notifyRequestCompleted(notification.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.FAILED, "PCE path computation failed !");
             }
             return;
         }
         if (servicePathRpcResult.getPathDescription() == null) {
             LOG.error("'PathDescription' parameter is null ");
-            notifyRequestCompleted(notification.getServiceName());
+            notifyRequestCompleted(notification.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED, "PCE result carried no path description");
             return;
         }
         PathDescription pathDescription =
@@ -135,12 +137,14 @@ public class PceNotificationHandler implements PceListener {
         LOG.info("PathDescription gets : {}", pathDescription);
         if (serviceFeasiblity) {
             LOG.warn("service-feasibility-check RPC ");
-            notifyRequestCompleted(notification.getServiceName());
+            notifyRequestCompleted(notification.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.SUCCESS, "path computation successful, service is feasible");
             return;
         }
         if (input == null) {
             LOG.error("Input is null !");
-            notifyRequestCompleted(notification.getServiceName());
+            notifyRequestCompleted(notification.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED, "service input lost, cannot continue create chain");
             return;
         }
         OperationResult operationResult = null;
@@ -246,7 +250,8 @@ public class PceNotificationHandler implements PceListener {
         } else if (servicePathRpcResult.getStatus() != RpcStatusEx.Successful
                 && servicePathRpcResult.getStatus() != RpcStatusEx.Failed) {
             LOG.error("PCE cancel returned an unknown RpcStatusEx code !");
-            notifyRequestCompleted(servicePathRpcResult.getServiceName());
+            notifyRequestCompleted(servicePathRpcResult.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED, "PCE cancel resource returned unknown status");
             return;
         }
         PublishNotificationProcessServiceBuilder nbiNotificationBuilder;
@@ -286,7 +291,8 @@ public class PceNotificationHandler implements PceListener {
                     .setMessage("ServiceDelete request failed ...")
                     .setOperationalState(serviceOpState)
                     .build());
-            notifyRequestCompleted(servicePathRpcResult.getServiceName());
+            notifyRequestCompleted(servicePathRpcResult.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED, "PCE cancel resource failed !");
             return;
         }
         LOG.info("PCE cancel resource done OK !");
@@ -338,7 +344,14 @@ public class PceNotificationHandler implements PceListener {
             this.serviceReconfigure = false;
             return;
         }
-        notifyRequestCompleted(servicePathRpcResult.getServiceName());
+        if (deleteServiceOperationResult.isSuccess()) {
+            notifyRequestCompleted(servicePathRpcResult.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.SUCCESS, "service deleted");
+        } else {
+            notifyRequestCompleted(servicePathRpcResult.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED,
+                    serviceType + "Service was not removed from datastore !");
+        }
     }
 
     /**
@@ -346,10 +359,13 @@ public class PceNotificationHandler implements PceListener {
      * has reached a terminal state. No-op if no queue is wired.
      *
      * @param serviceName service name of the finished request
+     * @param outcome terminal outcome of the request for the service log
+     * @param statusMessage human readable details / failure reason for the service log
      */
-    private void notifyRequestCompleted(String serviceName) {
+    private void notifyRequestCompleted(String serviceName, ServiceRequestQueue.RequestOutcome outcome,
+            String statusMessage) {
         if (requestQueue != null) {
-            requestQueue.requestCompleted(serviceName);
+            requestQueue.requestCompleted(serviceName, outcome, statusMessage);
         }
     }
 

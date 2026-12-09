@@ -17,6 +17,7 @@ import org.opendaylight.transportpce.servicehandler.catalog.CatalogDataStoreOper
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceLogStore;
 import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
@@ -58,8 +59,11 @@ public class ServicehandlerImpl {
         this.pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.rendererServiceWrapper = new RendererServiceWrapper(rendererServiceOperations, notificationPublishService);
         // global queue serializing ALL service requests; the dynamic timeout scales
-        // with the number of nodes in the portmapping datastore
-        this.requestQueue = new ServiceRequestQueue(() -> readNodeCount(dataBroker));
+        // with the number of nodes in the portmapping datastore. The service log
+        // store persists request progress and queue status (transportpce-service-log)
+        // for northbound clients.
+        this.requestQueue = new ServiceRequestQueue(() -> readNodeCount(dataBroker),
+                new ServiceLogStore(dataBroker));
         this.rpcRegistration = rpcProviderService.registerRpcImplementations(
                 new ServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
                         networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue),

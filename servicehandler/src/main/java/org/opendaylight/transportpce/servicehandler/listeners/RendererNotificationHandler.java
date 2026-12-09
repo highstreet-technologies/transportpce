@@ -136,20 +136,24 @@ public class RendererNotificationHandler implements RendererListener {
                         .setOperationalState(service.getOperationalState())
                         .setPublisherName(PUBLISHER)
                         .build());
-                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.FAILED, "Renderer service delete failed !");
                 return;
             case Pending:
                 LOG.warn("Renderer service delete returned a Pending RpcStatusEx code!");
                 return;
             default:
                 LOG.error("Renderer service delete returned an unknown RpcStatusEx code!");
-                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.FAILED,
+                        "Renderer service delete returned an unknown RpcStatusEx code!");
                 return;
         }
         LOG.info("Service '{}' deleted !", notification.getServiceName());
         if (this.input == null) {
             LOG.error("ServiceInput parameter is null !");
-            notifyRequestCompleted(serviceRpcResultSp.getServiceName());
+            notifyRequestCompleted(serviceRpcResultSp.getServiceName(),
+                    ServiceRequestQueue.RequestOutcome.FAILED, "service input lost, cannot finish delete");
             return;
         }
         LOG.info("sending PCE cancel resource reserve for '{}'", this.input.getServiceName());
@@ -168,7 +172,8 @@ public class RendererNotificationHandler implements RendererListener {
                 onSuccededServiceImplementation(notification);
                 // terminal end of the create chain: service is implemented, no further
                 // PCE/CRR notification will arrive for this request
-                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.SUCCESS, "renderer implementation successful");
                 break;
             case Failed:
                 onFailedServiceImplementation(notification.getServiceName());
@@ -178,7 +183,8 @@ public class RendererNotificationHandler implements RendererListener {
                 break;
             default:
                 LOG.warn("Service Implementation has an unknown RpcStatusEx code");
-                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.FAILED, "renderer implementation returned unknown status");
                 break;
         }
     }
@@ -381,7 +387,8 @@ public class RendererNotificationHandler implements RendererListener {
         if (!deleteServiceOperationResult.isSuccess()) {
             LOG.warn("{}Service was not removed from datastore!", serviceType);
         }
-        notifyRequestCompleted(serviceName);
+        notifyRequestCompleted(serviceName, ServiceRequestQueue.RequestOutcome.FAILED,
+                "Renderer implementation failed !");
     }
 
     /**
@@ -389,10 +396,13 @@ public class RendererNotificationHandler implements RendererListener {
      * has reached a terminal state. No-op if no queue is wired.
      *
      * @param serviceName service name of the finished request
+     * @param outcome terminal outcome of the request for the service log
+     * @param statusMessage human readable details / failure reason for the service log
      */
-    private void notifyRequestCompleted(String serviceName) {
+    private void notifyRequestCompleted(String serviceName, ServiceRequestQueue.RequestOutcome outcome,
+            String statusMessage) {
         if (requestQueue != null) {
-            requestQueue.requestCompleted(serviceName);
+            requestQueue.requestCompleted(serviceName, outcome, statusMessage);
         }
     }
 

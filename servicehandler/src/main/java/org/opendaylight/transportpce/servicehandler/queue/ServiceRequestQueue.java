@@ -10,6 +10,7 @@ package org.opendaylight.transportpce.servicehandler.queue;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.ArrayDeque;
 import java.util.Deque;
+import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
@@ -18,6 +19,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.ServiceLogAction;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.ServiceLogState;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +72,16 @@ public final class ServiceRequestQueue {
         void completed();
     }
 
+    /** Terminal outcome of a service request, used for the service log. */
+    public enum RequestOutcome {
+        /** Request finished successfully. */
+        SUCCESS,
+        /** Request failed. */
+        FAILED,
+        /** Outcome unknown (e.g. stale or unmatched completion notification). */
+        UNKNOWN
+    }
+
     /**
      * Work to execute for a service request. Must call
      * {@link ServiceRequestHandle#completed()} on every execution path that terminates
@@ -85,12 +98,14 @@ public final class ServiceRequestQueue {
         private final String serviceName;
         private final String rpcName;
         private final ServiceWork<?> work;
+        private final String logId;
         private ScheduledFuture<?> timeoutTask;
 
         PendingRequest(String serviceName, String rpcName, ServiceWork<?> work) {
             this.serviceName = serviceName;
             this.rpcName = rpcName;
             this.work = work;
+            this.logId = UUID.randomUUID().toString();
         }
     }
 
@@ -99,11 +114,17 @@ public final class ServiceRequestQueue {
     private final IntSupplier nodeCountSupplier;
     private final ExecutorService worker;
     private final ScheduledExecutorService timeoutScheduler;
+    private final ServiceLogStore logStore;
     private PendingRequest current;
     private boolean closed;
 
     public ServiceRequestQueue(IntSupplier nodeCountSupplier) {
+        this(nodeCountSupplier, null);
+    }
+
+    public ServiceRequestQueue(IntSupplier nodeCountSupplier, ServiceLogStore logStore) {
         this.nodeCountSupplier = nodeCountSupplier;
+        this.logStore = logStore;
         this.worker = Executors.newSingleThreadExecutor(runnable -> {
             Thread thread = new Thread(runnable, "service-request-queue-worker");
             thread.setDaemon(true);
@@ -154,9 +175,12 @@ public final class ServiceRequestQueue {
         if (!runInline) {
             LOG.info("service request '{}' ({}) queued: another service request is in flight, {} request(s) waiting",
                     serviceName, rpcName, waiting.size());
+            writeLog(request, ServiceLogState.QUEUED, "request queued, waiting for in-flight request to finish");
             return queuedReply.get();
         }
         LOG.debug("service request '{}' ({}) starting inline", serviceName, rpcName);
+        writeLog(request, ServiceLogState.QUEUED, "request accepted, starting immediately");
+        writeRunningLog(request);
         startTimeout(request);
         return runWork(request);
     }
@@ -169,9 +193,23 @@ public final class ServiceRequestQueue {
      * @param serviceName service name of the finished request
      */
     public void requestCompleted(String serviceName) {
+        requestCompleted(serviceName, RequestOutcome.UNKNOWN, null);
+    }
+
+    /**
+     * Called by terminal notification handlers when the in-flight request is fully
+     * finished. Ignored if no request is in flight or the service name does not match
+     * the current request (stale or duplicate notification from an earlier request).
+     *
+     * @param serviceName service name of the finished request
+     * @param outcome terminal outcome of the request for the service log
+     * @param statusMessage human readable details / failure reason for the service log
+     */
+    public void requestCompleted(String serviceName, RequestOutcome outcome, String statusMessage) {
         if (serviceName == null) {
             return;
         }
+        PendingRequest finished = null;
         synchronized (lock) {
             if (current == null) {
                 LOG.debug("request completion for '{}' ignored: no request in flight", serviceName);
@@ -185,7 +223,9 @@ public final class ServiceRequestQueue {
             releaseLocked(current);
             LOG.info("service request '{}' ({}) completed, dispatching next queued request",
                     serviceName, current.rpcName);
+            finished = current;
         }
+        writeTerminalLog(finished, outcome, statusMessage);
         dispatchNext();
     }
 
@@ -295,6 +335,8 @@ public final class ServiceRequestQueue {
             releaseLocked(request);
             LOG.debug("service request '{}' ({}) completed synchronously", request.serviceName, request.rpcName);
         }
+        writeLog(request, ServiceLogState.SUCCESS, "request finished synchronously");
+        writeQueueStatusLocked();
         dispatchNext();
     }
 
@@ -307,6 +349,9 @@ public final class ServiceRequestQueue {
                     + "releasing queue slot", request.serviceName, request.rpcName);
             releaseLocked(request);
         }
+        writeLog(request, ServiceLogState.FAILED,
+                "request timed out: no terminal notification arrived within the dynamic timeout");
+        writeQueueStatusLocked();
         dispatchNext();
     }
 
@@ -339,6 +384,7 @@ public final class ServiceRequestQueue {
             current = next;
         }
         LOG.info("dispatching queued service request '{}' ({})", next.serviceName, next.rpcName);
+        writeRunningLog(next);
         try {
             worker.submit(() -> {
                 startTimeout(next);
@@ -348,6 +394,94 @@ public final class ServiceRequestQueue {
         } catch (RejectedExecutionException e) {
             LOG.error("failed to dispatch queued service request '{}'", next.serviceName, e);
             requestCompleted(next.serviceName);
+        }
+    }
+
+    /**
+     * Write a service log entry for the given request. Never throws: the log is
+     * best-effort and must not affect queue operation.
+     */
+    private void writeLog(PendingRequest request, ServiceLogState status, String statusMessage) {
+        if (logStore == null) {
+            return;
+        }
+        logStore.writeLogEntry(request.logId, request.serviceName, rpcNameToAction(request.rpcName),
+                status, statusMessage);
+    }
+
+    /** Terminal log write, also refreshes the queue status container. */
+    private void writeTerminalLog(PendingRequest request, RequestOutcome outcome, String statusMessage) {
+        if (request == null) {
+            return;
+        }
+        ServiceLogState status = outcome == RequestOutcome.SUCCESS ? ServiceLogState.SUCCESS
+                : ServiceLogState.FAILED;
+        String message = statusMessage;
+        if (message == null && status == ServiceLogState.SUCCESS) {
+            message = "request finished";
+        }
+        if (message == null && status == ServiceLogState.FAILED) {
+            message = "request finished with unknown outcome";
+        }
+        writeLog(request, status, message);
+        writeQueueStatusLocked();
+    }
+
+    /** RUNNING transition: the request left the queue and is now in flight. */
+    private void writeRunningLog(PendingRequest request) {
+        writeLog(request, ServiceLogState.RUNNING, "request in progress");
+        writeQueueStatusLocked();
+    }
+
+    /** Mirror the current queue occupancy into the service-queue container. */
+    private void writeQueueStatusLocked() {
+        if (logStore == null) {
+            return;
+        }
+        boolean busy;
+        String currentServiceName;
+        ServiceLogAction currentAction;
+        int queued;
+        synchronized (lock) {
+            busy = current != null;
+            currentServiceName = current != null ? current.serviceName : null;
+            currentAction = current != null ? rpcNameToAction(current.rpcName) : null;
+            queued = waiting.size();
+        }
+        logStore.writeQueueStatus(busy, currentServiceName, currentAction, queued);
+    }
+
+    /** Map the rpcName passed to submit() to the service-log action enum. */
+    private static ServiceLogAction rpcNameToAction(String rpcName) {
+        if (rpcName == null) {
+            return null;
+        }
+        switch (rpcName) {
+            case "service-create":
+                return ServiceLogAction.ServiceCreate;
+            case "temp-service-create":
+                return ServiceLogAction.TempServiceCreate;
+            case "service-delete":
+                return ServiceLogAction.ServiceDelete;
+            case "temp-service-delete":
+                return ServiceLogAction.TempServiceDelete;
+            case "service-reroute":
+                return ServiceLogAction.ServiceReroute;
+            case "service-reconfigure":
+                return ServiceLogAction.ServiceReconfigure;
+            case "service-feasibility-check":
+                return ServiceLogAction.ServiceFeasibilityCheck;
+            case "service-restoration":
+                return ServiceLogAction.ServiceRestoration;
+            case "service-roll":
+                return ServiceLogAction.ServiceRoll;
+            case "service-revert":
+                return ServiceLogAction.ServiceRevert;
+            case "service-restart":
+                return ServiceLogAction.ServiceRestart;
+            default:
+                LOG.debug("cannot map rpc name '{}' to a service-log action", rpcName);
+                return null;
         }
     }
 
