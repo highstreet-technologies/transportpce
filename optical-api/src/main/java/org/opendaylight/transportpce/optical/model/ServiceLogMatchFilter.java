@@ -9,6 +9,7 @@ package org.opendaylight.transportpce.optical.model;
 
 import java.util.List;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.service.logs.ServiceLog;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.service.logs.service.log.StatusHistory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -57,9 +58,34 @@ public class ServiceLogMatchFilter extends BaseDataproviderFilter {
             case "timestamp":
                 return entry.getTimestamp() != null
                         && filterMatches(entry.getTimestamp().getValue(), filter);
+            // nested status-history properties: matches if ANY history entry
+            // matching the criterion exists
+            case "status-history.sequence":
+                return anyHistory(entry, h -> filterMatches(h.getSequence(), filter));
+            case "status-history.status":
+                return anyHistory(entry, h -> h.getStatus() != null
+                        && filterMatches(h.getStatus().getName(), filter));
+            case "status-history.timestamp":
+                return anyHistory(entry, h -> h.getTimestamp() != null
+                        && filterMatches(h.getTimestamp().getValue(), filter));
+            case "status-history.status-message":
+                return anyHistory(entry, h -> filterMatches(h.getStatusMessage(), filter));
             default:
                 LOG.warn("filter property '{}' is not supported by the service log", filter.getProperty());
                 return true;
         }
+    }
+
+    /** Evaluates the predicate against all history entries; true if one matches. */
+    private static boolean anyHistory(ServiceLog entry, java.util.function.Predicate<StatusHistory> predicate) {
+        if (entry.getStatusHistory() == null || entry.getStatusHistory().isEmpty()) {
+            return false;
+        }
+        for (StatusHistory history : entry.getStatusHistory().values()) {
+            if (predicate.test(history)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

@@ -12,6 +12,7 @@ import java.util.List;
 import org.opendaylight.transportpce.optical.model.DataproviderInputSortOrder;
 import org.opendaylight.transportpce.optical.model.DataproviderInputSortOrder.SortOrder;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.service.logs.ServiceLog;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.servicelog.rev261209.service.logs.service.log.StatusHistory;
 
 /**
  * Comparator sorting service log entries (transportpce-service-log) by
@@ -93,8 +94,43 @@ public class ServiceLogDataProviderComparator implements Comparator<ServiceLog> 
                 return entry.getStatusMessage();
             case "timestamp":
                 return entry.getTimestamp() != null ? entry.getTimestamp().getValue() : null;
+            // nested status-history properties: the LAST transition (highest
+            // sequence) is the sort key, so e.g. status-history.sequence sorts
+            // entries by how many transitions they went through
+            case "status-history.sequence":
+                return lastHistory(entry) != null
+                        // zero-padded so the string comparison of the generic
+                        // comparator matches the numeric order
+                        ? String.format("%010d", lastHistory(entry).getSequence().intValue())
+                        : null;
+            case "status-history.status":
+                StatusHistory lastForStatus = lastHistory(entry);
+                return lastForStatus != null && lastForStatus.getStatus() != null
+                        ? lastForStatus.getStatus().getName()
+                        : null;
+            case "status-history.timestamp":
+                StatusHistory lastForTimestamp = lastHistory(entry);
+                return lastForTimestamp != null && lastForTimestamp.getTimestamp() != null
+                        ? lastForTimestamp.getTimestamp().getValue()
+                        : null;
+            case "status-history.status-message":
+                StatusHistory lastForMessage = lastHistory(entry);
+                return lastForMessage != null ? lastForMessage.getStatusMessage() : null;
             default:
                 return null;
         }
+    }
+
+    /**
+     * The history entry with the highest sequence (the latest transition),
+     * or null if the entry has no history.
+     */
+    private static StatusHistory lastHistory(ServiceLog entry) {
+        if (entry.getStatusHistory() == null || entry.getStatusHistory().isEmpty()) {
+            return null;
+        }
+        return entry.getStatusHistory().values().stream()
+                .max(java.util.Comparator.comparing(h -> h.getSequence()))
+                .orElse(null);
     }
 }
