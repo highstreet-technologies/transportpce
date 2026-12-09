@@ -164,6 +164,37 @@ module transportpce-service-log {
            this carries the failure reason (e.g. PCE path computation
            failed, renderer implementation failed, request timed out).";
       }
+      list status-history {
+        key "sequence";
+        description
+          "Full status transition history of this request. One entry per
+           state change (QUEUED, RUNNING, SUCCESS, FAILED) with its own
+           timestamp, so the complete progress of the request is
+           reconstructable. The top-level status/timestamp leaves always
+           mirror the latest entry.";
+        leaf sequence {
+          type uint16;
+          description
+            "Monotonically increasing transition number, starting at 1.";
+        }
+        leaf status {
+          type service-log-state;
+          mandatory true;
+          description
+            "State the request transitioned to.";
+        }
+        leaf timestamp {
+          type ietf-yang-types:date-and-time;
+          mandatory true;
+          description
+            "Date and time of this transition.";
+        }
+        leaf status-message {
+          type string;
+          description
+            "Details of this transition (e.g. failure reason).";
+        }
+      }
     }
   }
 

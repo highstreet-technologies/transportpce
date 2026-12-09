@@ -693,14 +693,59 @@ components:
         status-message:
           type: string
           description: Details of the current state; failure reason when status is FAILED
+        status-history:
+          type: array
+          description: |
+            Full status transition history of this request. One entry per
+            state change (QUEUED, RUNNING, SUCCESS, FAILED) with its own
+            timestamp. The top-level status/timestamp leaves mirror the
+            latest entry.
+          items:
+            type: object
+            required:
+              - sequence
+              - status
+              - timestamp
+            properties:
+              sequence:
+                type: integer
+                format: int32
+                description: Monotonically increasing transition number, starting at 1
+              status:
+                type: string
+                description: State the request transitioned to
+                enum:
+                  - QUEUED
+                  - RUNNING
+                  - SUCCESS
+                  - FAILED
+              timestamp:
+                type: string
+                description: Date and time of this transition (RFC 6991 date-and-time)
+              status-message:
+                type: string
+                description: Details of this transition (e.g. failure reason)
       example:
         log-id: 3f6a1c2e-8b4d-4e6f-9a2b-7c5d1e8f0a4b
         service-name: svc-Ulm-Muen-100
         action: service-create
         status: FAILED
-        timestamp: '2026-12-09T14:32:07+01:00'
+        timestamp: '2026-12-09T14:32:07+00:00'
         request-id: req-2026-12-09-0007
         status-message: PCE path computation failed !
+        status-history:
+          - sequence: 1
+            status: QUEUED
+            timestamp: '2026-12-09T14:31:55+00:00'
+            status-message: request accepted, starting immediately
+          - sequence: 2
+            status: RUNNING
+            timestamp: '2026-12-09T14:31:55+00:00'
+            status-message: request in progress
+          - sequence: 3
+            status: FAILED
+            timestamp: '2026-12-09T14:32:07+00:00'
+            status-message: PCE path computation failed !
     DataproviderOutputServiceLogs:
       type: object
       description: odlux dataprovider response envelope for service log entries
