@@ -75,6 +75,12 @@ public class BaseDataproviderFilter {
     }
 
     protected static boolean filterMatches(String value, String filtervalue) {
+        // plain values (no wildcards) are compared literally; otherwise the
+        // regex metacharacters of ordinary values (e.g. '+' in ISO timestamps)
+        // would break exact matching
+        if (!filtervalue.contains("*") && !filtervalue.contains("?")) {
+            return value.equals(filtervalue);
+        }
         if (filtervalue.contains("*")) {
             filtervalue = filtervalue.replace("*", ".*");
         }
