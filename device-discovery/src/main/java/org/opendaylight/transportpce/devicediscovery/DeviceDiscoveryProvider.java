@@ -7,6 +7,9 @@
  */
 package org.opendaylight.transportpce.devicediscovery;
 
+import java.time.Duration;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import org.opendaylight.mdsal.binding.api.DataBroker;
 import org.opendaylight.transportpce.devicediscovery.config.TransportPceConfig;
 import org.opendaylight.transportpce.devicediscovery.config.TransportPceConfigLoader;
@@ -20,10 +23,8 @@ import org.slf4j.LoggerFactory;
 /**
  * Lifecycle component for the Device Discovery module.
  *
- * On startup it loads configuration from a properties file, performs initial
- * netconf-topology reconciliation from all configured controllers (fetching
- * full node data), and starts the Kafka VES event consumer for real-time
- * device lifecycle events (which also fetches full node data on connect).
+ * On startup it loads configuration, reconciles the netconf topology and starts
+ * the Kafka VES event consumer. Record processing begins after preload completes.
  *
  * The RESTCONF client stays open for the lifetime of the provider because
  * the Kafka consumer uses it to fetch node data on "connected" events.
@@ -99,5 +100,14 @@ public class DeviceDiscoveryProvider implements AutoCloseable {
             return false;
         }
         return this.kafkaConsumer.isReady();
+    }
+
+    public boolean awaitConsumerReady(Duration timeout)
+            throws InterruptedException, ExecutionException, TimeoutException {
+        return kafkaConsumer.awaitReady(timeout);
+    }
+
+    public void preloadComplete() {
+        kafkaConsumer.preloadComplete();
     }
 }

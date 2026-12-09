@@ -9,14 +9,25 @@ package org.opendaylight.transportpce.devicediscovery.kafka;
 
 import java.io.InvalidObjectException;
 import java.time.Duration;
+import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
+import org.apache.kafka.clients.consumer.ConsumerRebalanceListener;
 import org.apache.kafka.clients.consumer.KafkaConsumer;
+import org.apache.kafka.clients.consumer.OffsetAndMetadata;
+import org.apache.kafka.common.KafkaException;
+import org.apache.kafka.common.TopicPartition;
+import org.apache.kafka.common.errors.WakeupException;
 import org.apache.kafka.common.serialization.StringDeserializer;
 import org.opendaylight.transportpce.devicediscovery.config.TransportPceConfig;
 import org.opendaylight.transportpce.devicediscovery.model.ves.Event;
@@ -45,14 +56,15 @@ public class VesKafkaConsumer {
     private final ExecutorService executor = Executors.newSingleThreadExecutor();
     private final AtomicBoolean running = new AtomicBoolean(false);
     private KafkaConsumer<String, VesEventWrapper> consumer;
-    private boolean ready;
+    private final CompletableFuture<Void> initialReady = new CompletableFuture<>();
+    private final AtomicBoolean preloadComplete = new AtomicBoolean(false);
+    private volatile boolean ready;
 
     public VesKafkaConsumer(TransportPceConfig config, TopologyWriter topologyWriter,
             AbstractTopologyRestconfClient restconfClient) {
         this.config = config;
         this.topologyWriter = topologyWriter;
         this.restconfClient = restconfClient;
-        this.ready = false;
     }
 
 
@@ -68,11 +80,27 @@ public class VesKafkaConsumer {
         props.put(ConsumerConfig.KEY_DESERIALIZER_CLASS_CONFIG, StringDeserializer.class.getName());
         props.put(ConsumerConfig.VALUE_DESERIALIZER_CLASS_CONFIG, VesEventWrapperDeserializer.class.getName());
         props.put(ConsumerConfig.AUTO_OFFSET_RESET_CONFIG, "latest");
-        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "true");
-        props.put(ConsumerConfig.AUTO_COMMIT_INTERVAL_MS_CONFIG, "5000");
+        props.put(ConsumerConfig.ENABLE_AUTO_COMMIT_CONFIG, "false");
 
         consumer = new KafkaConsumer<>(props);
-        consumer.subscribe(Collections.singletonList(config.getKafkaTopic()));
+        try {
+            consumer.subscribe(Collections.singletonList(config.getKafkaTopic()), new ConsumerRebalanceListener() {
+                @Override
+                public void onPartitionsRevoked(Collection<TopicPartition> partitions) {
+                    ready = false;
+                }
+
+                @Override
+                public void onPartitionsAssigned(Collection<TopicPartition> partitions) {
+                    ready = false;
+                    consumer.pause(partitions);
+                }
+            });
+        } catch (RuntimeException e) {
+            consumer.close();
+            consumer = null;
+            throw e;
+        }
 
         running.set(true);
         executor.submit(this::pollLoop);
@@ -81,24 +109,82 @@ public class VesKafkaConsumer {
     }
 
     private void pollLoop() {
-        this.ready = true;
-        while (running.get()) {
-            try {
+        try {
+            while (running.get()) {
                 var records = consumer.poll(Duration.ofMillis(1000));
+                if (!ready || !preloadComplete.get()) {
+                    // Rewind any records returned during assignment before pausing; never retain a stale batch.
+                    for (var partition : records.partitions()) {
+                        if (consumer.assignment().contains(partition)) {
+                            consumer.seek(partition, records.records(partition).get(0).offset());
+                        }
+                    }
+                    consumer.pause(consumer.assignment());
+                    if (!ready && !consumer.assignment().isEmpty()) {
+                        try {
+                            var offsets = new HashMap<TopicPartition, OffsetAndMetadata>();
+                            for (var partition : consumer.assignment()) {
+                                offsets.put(partition,
+                                        new OffsetAndMetadata(consumer.position(partition, Duration.ofSeconds(1))));
+                            }
+                            // Persist reset positions before preload can publish events, without advancing past records.
+                            consumer.commitSync(offsets, Duration.ofSeconds(1));
+                            if (running.get()) {
+                                ready = true;
+                                initialReady.complete(null);
+                            }
+                        } catch (WakeupException e) {
+                            throw e;
+                        } catch (KafkaException e) {
+                            LOG.warn("Unable to establish and commit Kafka starting positions; retrying", e);
+                        }
+                    }
+                    continue;
+                }
+                consumer.resume(consumer.assignment());
                 for (var record : records) {
+                    if (!running.get()) {
+                        break;
+                    }
                     processRecord(record.key(), record.value());
                 }
-            } catch (Exception e) {
-                if (running.get()) {
-                    LOG.error("Error in Kafka poll loop", e);
+                if (running.get() && !records.isEmpty()) {
+                    var offsets = new HashMap<TopicPartition, OffsetAndMetadata>();
+                    for (var partition : records.partitions()) {
+                        var partitionRecords = records.records(partition);
+                        offsets.put(partition, new OffsetAndMetadata(
+                                partitionRecords.get(partitionRecords.size() - 1).offset() + 1));
+                    }
+                    try {
+                        consumer.commitSync(offsets, Duration.ofSeconds(1));
+                    } catch (WakeupException e) {
+                        throw e;
+                    } catch (KafkaException e) {
+                        LOG.warn("Unable to commit Kafka batch; rewinding for replay", e);
+                        for (var partition : records.partitions()) {
+                            if (consumer.assignment().contains(partition)) {
+                                consumer.seek(partition, records.records(partition).get(0).offset());
+                            }
+                        }
+                        consumer.pause(consumer.assignment());
+                    }
                 }
             }
-        }
-        if (consumer != null) {
+        } catch (WakeupException e) {
+            if (running.get()) {
+                LOG.error("Kafka consumer unexpectedly woken up", e);
+                initialReady.completeExceptionally(e);
+            }
+        } catch (Exception e) {
+            LOG.error("Kafka poll loop stopped", e);
+            initialReady.completeExceptionally(e);
+        } finally {
+            ready = false;
+            running.set(false);
+            initialReady.completeExceptionally(new IllegalStateException("Kafka consumer stopped before readiness"));
             consumer.close();
+            LOG.info("Kafka consumer stopped");
         }
-        LOG.info("Kafka consumer stopped");
-        this.ready = false;
     }
 
     private void processRecord(String key, VesEventWrapper value) {
@@ -188,8 +274,32 @@ public class VesKafkaConsumer {
 
     public void stop() {
         running.set(false);
+        ready = false;
+        if (consumer != null) {
+            consumer.wakeup();
+        }
         executor.shutdown();
+        boolean interrupted = false;
+        while (!executor.isTerminated()) {
+            try {
+                executor.awaitTermination(Long.MAX_VALUE, TimeUnit.NANOSECONDS);
+            } catch (InterruptedException e) {
+                interrupted = true;
+            }
+        }
+        if (interrupted) {
+            Thread.currentThread().interrupt();
+        }
         LOG.info("Kafka consumer stop requested");
+    }
+
+    public boolean awaitReady(Duration timeout) throws InterruptedException, ExecutionException, TimeoutException {
+        initialReady.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        return isReady();
+    }
+
+    public void preloadComplete() {
+        preloadComplete.set(true);
     }
 
     public boolean isReady() {

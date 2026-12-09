@@ -13,8 +13,11 @@ import io.lighty.core.controller.api.LightyServices;
 import io.lighty.server.LightyJettyServerProvider;
 import java.io.IOException;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeoutException;
 import javax.servlet.ServletException;
 import org.opendaylight.mdsal.binding.api.DataBroker;
 import org.opendaylight.mdsal.binding.api.NotificationPublishService;
@@ -336,20 +339,30 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
     }
 
     @Override
+    @SuppressWarnings("checkstyle:IllegalCatch")
     protected boolean initProcedure() {
 
-        int waitForIt = 10;
-        while (waitForIt-- > 0) {
-            // wait for kafka consumer to be ready
-            if (this.deviceDiscoveryProvider.isConsumerReady()) {
-                break;
+        // Start health check early so /ready is reachable during startup (returns 503 until ready)
+        if (healthCheckProvider != null) {
+            healthCheckProvider.start();
+        }
+        LOG.info("Starting device-discovery provider ...");
+        try {
+            deviceDiscoveryProvider.start();
+            if (!deviceDiscoveryProvider.awaitConsumerReady(Duration.ofSeconds(30))) {
+                LOG.error("Kafka consumer lost its assignment before preload");
+                deviceDiscoveryProvider.close();
+                return false;
             }
-            try {
-                Thread.sleep(1000);
-            } catch (InterruptedException e) {
-                LOG.error("unable to wait for kafka: ", e);
-                Thread.currentThread().interrupt();
-            }
+        } catch (InterruptedException e) {
+            LOG.error("Interrupted waiting for Kafka consumer readiness", e);
+            deviceDiscoveryProvider.close();
+            Thread.currentThread().interrupt();
+            return false;
+        } catch (ExecutionException | TimeoutException | RuntimeException e) {
+            LOG.error("Kafka consumer did not become ready before preload", e);
+            deviceDiscoveryProvider.close();
+            return false;
         }
         // Preload data from JSON files into MDSAL (if configured)
         if (config.isPreloadEnabled()) {
@@ -358,16 +371,13 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
                 new Preload(dataBroker, codecServices).preloadDirectory(Path.of(config.getPreloadDir()));
             } catch (IOException e) {
                 LOG.error("Data preload from {} failed", config.getPreloadDir(), e);
+                deviceDiscoveryProvider.close();
+                return false;
             }
         } else {
             LOG.info("Data preload disabled (no preload.dir configured)");
         }
-
-        // Start health check early so /ready is reachable during startup (returns 503 until ready)
-        if (healthCheckProvider != null) {
-            LOG.info("Starting health-check endpoint ...");
-            healthCheckProvider.start();
-        }
+        deviceDiscoveryProvider.preloadComplete();
 
         if (opticalApiProvider != null) {
             LOG.info("Starting optical-api endpoint ...");
@@ -384,16 +394,17 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
         if (nbiNotificationsProvider != null) {
             LOG.info("Initializing nbi-notifications provider ...");
         }
-        if (deviceDiscoveryProvider != null) {
-            LOG.info("Starting device-discovery provider ...");
-            deviceDiscoveryProvider.start();
-        }
         if (sbRestconfProvider != null) {
             LOG.info("Starting sb-restconf-client provider ...");
             sbRestconfProvider.start();
         }
 
         // Mark as ready — all providers started
+        if (!deviceDiscoveryProvider.isConsumerReady()) {
+            LOG.error("Kafka consumer stopped or lost its assignment during startup");
+            deviceDiscoveryProvider.close();
+            return false;
+        }
         if (healthCheckProvider != null) {
             healthCheckProvider.setReady();
         }
