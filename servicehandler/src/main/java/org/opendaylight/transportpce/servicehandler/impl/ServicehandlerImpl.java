@@ -44,6 +44,7 @@ public class ServicehandlerImpl {
     private RendererServiceWrapper rendererServiceWrapper;
     private Registration rpcRegistration;
     private final ServiceRequestQueue requestQueue;
+    private boolean ownsQueue;
 
     @Activate
     public ServicehandlerImpl(@Reference RpcProviderService rpcProviderService,
@@ -56,14 +57,43 @@ public class ServicehandlerImpl {
             @Reference RendererServiceOperations rendererServiceOperations,
             @Reference NotificationPublishService notificationPublishService,
             @Reference DataBroker dataBroker) {
+        // global queue serializing ALL service requests; shared with the
+        // notification handlers so terminal events complete the very request
+        // the RPCs submitted. The service log store persists request progress
+        // and queue status (transportpce-service-log) for northbound clients.
+        this(rpcProviderService, serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
+                networkModelListenerImpl, catalogDataStoreOperations, pathComputationService,
+                rendererServiceOperations, notificationPublishService, dataBroker,
+                new ServiceRequestQueue(() -> readNodeCount(dataBroker), new ServiceLogStore(dataBroker)));
+        // queue created here: its lifecycle belongs to this instance
+        this.ownsQueue = true;
+    }
+
+    /**
+     * Constructor with an externally provided request queue. Used by the lighty
+     * wiring, which must pass the SAME queue instance to the PCE/renderer
+     * notification handlers - handlers complete requests through
+     * {@code requestCompleted()}, which only matches the queue the RPCs
+     * submitted to. The queue is NOT closed on {@link #close()} here; its
+     * lifecycle belongs to the creator.
+     *
+     * @param requestQueue shared service request queue (created by the caller)
+     */
+    public ServicehandlerImpl(RpcProviderService rpcProviderService,
+            ServiceDataStoreOperations serviceDataStoreOperations,
+            PceListener pceListenerImpl,
+            RendererListener rendererListenerImpl,
+            NetworkListener networkModelListenerImpl,
+            CatalogDataStoreOperations catalogDataStoreOperations,
+            PathComputationService pathComputationService,
+            RendererServiceOperations rendererServiceOperations,
+            NotificationPublishService notificationPublishService,
+            DataBroker dataBroker,
+            ServiceRequestQueue requestQueue) {
         this.pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.rendererServiceWrapper = new RendererServiceWrapper(rendererServiceOperations, notificationPublishService);
-        // global queue serializing ALL service requests; the dynamic timeout scales
-        // with the number of nodes in the portmapping datastore. The service log
-        // store persists request progress and queue status (transportpce-service-log)
-        // for northbound clients.
-        this.requestQueue = new ServiceRequestQueue(() -> readNodeCount(dataBroker),
-                new ServiceLogStore(dataBroker));
+        this.requestQueue = requestQueue;
+        this.ownsQueue = false;
         this.rpcRegistration = rpcProviderService.registerRpcImplementations(
                 new ServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
                         networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue),
@@ -88,7 +118,9 @@ public class ServicehandlerImpl {
     @Deactivate
     public void close() {
         this.rpcRegistration.close();
-        this.requestQueue.close();
+        if (this.ownsQueue) {
+            this.requestQueue.close();
+        }
         LOG.info("ServicehandlerImpl Closed");
     }
 

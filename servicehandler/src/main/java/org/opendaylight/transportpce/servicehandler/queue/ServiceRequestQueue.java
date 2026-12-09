@@ -220,10 +220,10 @@ public final class ServiceRequestQueue {
                         serviceName, current.serviceName, current.rpcName);
                 return;
             }
-            releaseLocked(current);
-            LOG.info("service request '{}' ({}) completed, dispatching next queued request",
-                    serviceName, current.rpcName);
             finished = current;
+            releaseLocked(finished);
+            LOG.info("service request '{}' ({}) completed, dispatching next queued request",
+                    finished.serviceName, finished.rpcName);
         }
         writeTerminalLog(finished, outcome, statusMessage);
         dispatchNext();

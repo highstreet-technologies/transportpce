@@ -89,6 +89,7 @@ import org.opendaylight.transportpce.servicehandler.listeners.NetworkModelNotifi
 import org.opendaylight.transportpce.servicehandler.listeners.PceNotificationHandler;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererNotificationHandler;
 import org.opendaylight.transportpce.servicehandler.listeners.ServiceListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceLogStore;
 import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperationsImpl;
@@ -256,7 +257,7 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
         // global queue serializing ALL service requests; handlers need it to report
         // terminal request completions
         ServiceRequestQueue requestQueue = new ServiceRequestQueue(
-                () -> readPortMappingNodeCount(dataBroker));
+                () -> readPortMappingNodeCount(dataBroker), new ServiceLogStore(dataBroker));
         RendererNotificationHandler rendererListener =
                 new RendererNotificationHandler(pathComputationService, notificationPublishService,
                         networkModelService, requestQueue);
@@ -277,7 +278,11 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
                 pathComputationService,
                 rendererServiceOperations,
                 notificationPublishService,
-                dataBroker);
+                dataBroker,
+                // the SAME queue instance as passed to the notification handlers
+                // above: terminal events must complete the request the RPCs
+                // submitted, otherwise every request runs into the queue timeout
+                requestQueue);
         rpcRegistrations.add(servicehandler.getRegisteredRpc());
         servicehandlerProvider = new ServiceHandlerProvider(
                 dataBroker,
