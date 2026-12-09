@@ -374,7 +374,10 @@ public final class TPCEUtils {
 
             // device-discovery augmentation (controller-uuid on netconf-topology)
             org.opendaylight.yang.svc.v1.urn.opendaylight.transportpce.device.discovery.rev260907
-                    .YangModuleInfoImpl.getInstance());
+                    .YangModuleInfoImpl.getInstance(),
+            org.opendaylight.yang.svc.v1.http.org.opendaylight.transportpce.servicelog.rev261209
+                    .YangModuleInfoImpl.getInstance()
+            );
 
     private static final Set<YangModuleInfo> TPCE_YANG_MODEL = Stream.concat(
             Stream.concat(

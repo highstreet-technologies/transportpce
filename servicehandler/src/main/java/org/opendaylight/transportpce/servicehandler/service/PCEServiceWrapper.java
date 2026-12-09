@@ -30,6 +30,7 @@ import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev24
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.PathComputationRerouteRequestInputBuilder;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.PathComputationRerouteRequestOutput;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.PathComputationRerouteRequestOutputBuilder;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.ServicePathRpcResultBuilder;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.path.computation.reroute.request.input.Endpoints;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.path.computation.reroute.request.input.EndpointsBuilder;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.service.spectrum.constraint.rev230907.ServiceAEnd2;
@@ -53,6 +54,7 @@ import org.opendaylight.yang.gen.v1.http.org.openroadm.service.rev250110.Service
 import org.opendaylight.yang.gen.v1.http.org.openroadm.service.rev250110.TempServiceCreateInput;
 import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.PceMetric;
 import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.RpcStatusEx;
+import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.ServicePathNotificationTypes;
 import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.response.parameters.sp.ResponseParameters;
 import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.response.parameters.sp.ResponseParametersBuilder;
 import org.opendaylight.yang.gen.v1.http.org.transportpce.b.c._interface.service.types.rev220118.service.handler.header.ServiceHandlerHeaderBuilder;
@@ -460,6 +462,17 @@ public class PCEServiceWrapper {
                     .build();
             try {
                 notificationPublishService.putNotification(notification);
+                // also notify the PCE handler chain (service request queue) so the
+                // request terminates with FAILED instead of running into the queue
+                // timeout; without this notification the PceNotificationHandler keeps
+                // waiting for a terminal ServicePathRpcResult that never arrives
+                notificationPublishService.putNotification(
+                        new ServicePathRpcResultBuilder()
+                                .setNotificationType(ServicePathNotificationTypes.PathComputationRequest)
+                                .setServiceName(serviceName)
+                                .setStatus(RpcStatusEx.Failed)
+                                .setStatusMessage("PCR Request failed  : " + arg0.getMessage())
+                                .build());
             } catch (InterruptedException e) {
                 LOG.info(NOTIFICATION_OFFER_REJECTED_MSG, e);
             }

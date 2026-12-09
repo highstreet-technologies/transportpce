@@ -116,10 +116,24 @@ public class PceNotificationHandler implements PceListener {
                 notification);
 
         if (!checkStatus(notification)) {
+            // Pending is transient: the computation is still in flight, a
+            // follow-up notification will arrive - do not complete the request.
+            if (servicePathRpcResult.getStatus() == RpcStatusEx.Pending) {
+                return;
+            }
+            // Failed (or unknown status) terminates the request here: for a
+            // service-create no renderer tail follows a failed path
+            // computation, so the queue slot must be released
             if (serviceFeasiblity) {
                 // feasibility check terminates here; no renderer tail follows
                 notifyRequestCompleted(notification.getServiceName(),
                         ServiceRequestQueue.RequestOutcome.FAILED, "PCE path computation failed !");
+            } else {
+                notifyRequestCompleted(notification.getServiceName(),
+                        ServiceRequestQueue.RequestOutcome.FAILED,
+                        servicePathRpcResult.getStatusMessage() != null
+                                ? servicePathRpcResult.getStatusMessage()
+                                : "PCE path computation failed !");
             }
             return;
         }

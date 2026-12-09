@@ -7,6 +7,9 @@
  */
 package org.opendaylight.transportpce.servicehandler.queue;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -53,10 +56,128 @@ public class ServiceLogStore {
 
     private static final Logger LOG = LoggerFactory.getLogger(ServiceLogStore.class);
 
+    private static final String DEFAULT_CONFIG_PATH = "etc/org.opendaylight.transportpce.cfg";
+    private static final String PROP_MAX_ENTRIES = "transportpce.serviceLog.maxEntries";
+    private static final String PROP_MAX_AGE_HOURS = "transportpce.serviceLog.maxAgeHours";
+    private static final String CFG_MAX_ENTRIES = "service.log.max.entries";
+    private static final String CFG_MAX_AGE_HOURS = "service.log.max.age.hours";
+    private static final String ENV_MAX_ENTRIES = "TRANSPORTPCE_SERVICE_LOG_MAX_ENTRIES";
+    private static final String ENV_MAX_AGE_HOURS = "TRANSPORTPCE_SERVICE_LOG_MAX_AGE_HOURS";
+    private static final int DEFAULT_MAX_ENTRIES = 500;
+    private static final int DEFAULT_MAX_AGE_HOURS = 72;
+
+    /**
+     * Maximum number of service log entries retained in the datastore; values
+     * &lt;= 0 disable the limit. When the limit is exceeded the oldest entries
+     * are deleted.
+     */
+    private final int maxEntries;
+
+    /**
+     * Age in hours after which terminal service log entries (SUCCESS, FAILED)
+     * are deleted from the datastore; values &lt;= 0 disable age-based cleanup.
+     * Non-terminal entries (QUEUED, RUNNING) are never removed by age.
+     */
+    private final int maxAgeHours;
+
     private final DataBroker dataBroker;
 
     public ServiceLogStore(DataBroker dataBroker) {
+        this(dataBroker,
+                resolveRetention(PROP_MAX_ENTRIES, CFG_MAX_ENTRIES, ENV_MAX_ENTRIES, DEFAULT_MAX_ENTRIES,
+                        DEFAULT_CONFIG_PATH),
+                resolveRetention(PROP_MAX_AGE_HOURS, CFG_MAX_AGE_HOURS, ENV_MAX_AGE_HOURS, DEFAULT_MAX_AGE_HOURS,
+                        DEFAULT_CONFIG_PATH));
+    }
+
+    public ServiceLogStore(DataBroker dataBroker, int maxEntries, int maxAgeHours) {
         this.dataBroker = dataBroker;
+        this.maxEntries = maxEntries;
+        this.maxAgeHours = maxAgeHours;
+        LOG.info("service log retention: maxEntries={} (<=0 disables), maxAgeHours={} (<=0 disables)",
+                maxEntries, maxAgeHours);
+    }
+
+    /** Maximum number of retained service log entries; values &lt;= 0 disable the limit. */
+    public int getMaxEntries() {
+        return maxEntries;
+    }
+
+    /** Age in hours after which terminal entries are deleted; values &lt;= 0 disable. */
+    public int getMaxAgeHours() {
+        return maxAgeHours;
+    }
+
+    /**
+     * Resolve a retention setting with the precedence: system property,
+     * config file entry ({@code etc/org.opendaylight.transportpce.cfg},
+     * supporting {@code ${env:VAR:-default}} substitution), environment
+     * variable, hard-coded default.
+     */
+    static int resolveRetention(String sysProp, String cfgKey, String envVar, int defaultValue,
+            String configPath) {
+        String value = System.getProperty(sysProp);
+        if (value != null && !value.isBlank()) {
+            return parseInt(value, sysProp, defaultValue);
+        }
+        value = readConfigFileValue(cfgKey, configPath);
+        if (value != null && !value.isBlank()) {
+            return parseInt(value, cfgKey, defaultValue);
+        }
+        value = System.getenv(envVar);
+        if (value != null && !value.isBlank()) {
+            return parseInt(value, envVar, defaultValue);
+        }
+        return defaultValue;
+    }
+
+    /**
+     * Read one key from the TransportPCE config file, resolving
+     * {@code ${env:VAR:-default}} references like the device-discovery
+     * config loader does. Returns null if the file or the key is missing.
+     */
+    static String readConfigFileValue(String cfgKey, String configPath) {
+        java.nio.file.Path path = java.nio.file.Path.of(configPath);
+        if (!java.nio.file.Files.isReadable(path)) {
+            return null;
+        }
+        java.util.Properties props = new java.util.Properties();
+        try (java.io.InputStream is = java.nio.file.Files.newInputStream(path)) {
+            props.load(is);
+        } catch (java.io.IOException e) {
+            LOG.warn("cannot read service log retention from {}: using defaults", DEFAULT_CONFIG_PATH, e);
+            return null;
+        }
+        String raw = props.getProperty(cfgKey);
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return resolveEnvVars(raw);
+    }
+
+    /** Resolve {@code ${env:VAR:-default}} patterns in a config value. */
+    private static String resolveEnvVars(String value) {
+        java.util.regex.Matcher matcher = java.util.regex.Pattern
+                .compile("\\$\\{env:([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\\}")
+                .matcher(value);
+        StringBuilder result = new StringBuilder();
+        while (matcher.find()) {
+            String envValue = System.getenv(matcher.group(1));
+            String replacement = envValue != null ? envValue
+                    : matcher.group(2) != null ? matcher.group(2) : "";
+            matcher.appendReplacement(result, java.util.regex.Matcher.quoteReplacement(replacement));
+        }
+        matcher.appendTail(result);
+        return result.toString();
+    }
+
+    private static int parseInt(String value, String source, int defaultValue) {
+        try {
+            return Integer.parseInt(value.trim());
+        } catch (NumberFormatException e) {
+            LOG.warn("invalid value '{}' for {} (source {}), using default {}", value, source, source, defaultValue);
+            return defaultValue;
+        }
     }
 
     /**
@@ -111,6 +232,11 @@ public class ServiceLogStore {
             }
             builder.getStatusHistory()
                     .put(new StatusHistoryKey(historyEntry.getSequence()), historyEntry);
+            // mirror the latest state into the top-level leaves (status and
+            // timestamp are mandatory in the YANG model)
+            builder.setStatus(status);
+            builder.setTimestamp(historyEntry.getTimestamp());
+            builder.setStatusMessage(statusMessage);
             WriteTransaction writeTx = dataBroker.newWriteOnlyTransaction();
             writeTx.put(
                 LogicalDatastoreType.OPERATIONAL,
@@ -123,6 +249,100 @@ public class ServiceLogStore {
         } catch (ExecutionException | TimeoutException e) {
             LOG.warn("cannot write service log entry for '{}' (status {})", serviceName, status, e);
         }
+        cleanup();
+    }
+
+    /**
+     * Remove expired and excess service log entries. Called after every log
+     * write; service requests are low-frequency, so no dedicated scheduler is
+     * needed. Two strategies, each independently disableable:
+     * <ul>
+     *   <li>age: terminal entries (SUCCESS, FAILED) older than
+     *       {@link #maxAgeHours} are deleted. QUEUED/RUNNING entries are never
+     *       removed by age.</li>
+     *   <li>count: when more than {@link #maxEntries} entries exist, the oldest
+     *       ones are deleted until the limit is met - terminal entries first,
+     *       QUEUED/RUNNING entries only if the limit cannot be met otherwise
+     *       (oldest first, they may be stale orphans of a lost request).</li>
+     * </ul>
+     * Best-effort: cleanup failures are logged and swallowed.
+     */
+    private void cleanup() {
+        if (dataBroker == null || (maxEntries <= 0 && maxAgeHours <= 0)) {
+            return;
+        }
+        try {
+            List<ServiceLog> entries;
+            DataObjectIdentifier<ServiceLogs> logsIID = DataObjectIdentifier.builder(ServiceLogs.class).build();
+            try (ReadTransaction readTx = dataBroker.newReadOnlyTransaction()) {
+                ServiceLogs logs = readTx.read(LogicalDatastoreType.OPERATIONAL, logsIID)
+                        .get(Timeouts.DATASTORE_READ, TimeUnit.MILLISECONDS).orElse(null);
+                entries = logs != null && logs.getServiceLog() != null
+                        ? new ArrayList<>(logs.getServiceLog().values())
+                        : Collections.emptyList();
+            }
+            if (entries.isEmpty()) {
+                return;
+            }
+            List<ServiceLog> deletable = new ArrayList<>();
+            // age-based: terminal entries older than the configured age
+            if (maxAgeHours > 0) {
+                java.time.OffsetDateTime minAge = java.time.OffsetDateTime
+                        .now(java.time.ZoneOffset.UTC).minusHours(maxAgeHours);
+                for (ServiceLog entry : entries) {
+                    if (isTerminal(entry) && entry.getTimestamp() != null
+                            && parseTimestamp(entry.getTimestamp().getValue()).isBefore(minAge)) {
+                        deletable.add(entry);
+                    }
+                }
+            }
+            // count-based: oldest entries beyond the limit, terminal first
+            if (maxEntries > 0 && entries.size() - deletable.size() > maxEntries) {
+                List<ServiceLog> remaining = new ArrayList<>(entries);
+                remaining.removeAll(deletable);
+                // oldest first (entries without timestamp sort last), terminal
+                // entries are deleted before QUEUED/RUNNING ones
+                java.util.Comparator<ServiceLog> oldestFirst = java.util.Comparator.comparing(
+                        ServiceLogStore::entryTimestamp,
+                        java.util.Comparator.nullsLast(java.util.Comparator.naturalOrder()));
+                remaining.sort(java.util.Comparator
+                        .comparing((ServiceLog e) -> isTerminal(e) ? 0 : 1)
+                        .thenComparing(oldestFirst));
+                int excess = entries.size() - deletable.size() - maxEntries;
+                for (int i = 0; i < excess && i < remaining.size(); i++) {
+                    deletable.add(remaining.get(i));
+                }
+            }
+            if (deletable.isEmpty()) {
+                return;
+            }
+            LOG.debug("cleaning up {} service log entries ({} total)", deletable.size(), entries.size());
+            WriteTransaction writeTx = dataBroker.newWriteOnlyTransaction();
+            for (ServiceLog entry : deletable) {
+                writeTx.delete(LogicalDatastoreType.OPERATIONAL,
+                        DataObjectIdentifier.builder(ServiceLogs.class)
+                                .child(ServiceLog.class, new ServiceLogKey(entry.getLogId()))
+                                .build());
+            }
+            writeTx.commit().get(Timeouts.DATASTORE_WRITE, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            LOG.warn("service log cleanup interrupted", e);
+            Thread.currentThread().interrupt();
+        } catch (ExecutionException | TimeoutException e) {
+            LOG.warn("service log cleanup failed", e);
+        }
+    }
+
+    private static boolean isTerminal(ServiceLog entry) {
+        return entry.getStatus() == ServiceLogState.SUCCESS || entry.getStatus() == ServiceLogState.FAILED;
+    }
+
+    private static java.time.OffsetDateTime entryTimestamp(ServiceLog entry) {
+        return entry.getTimestamp() != null ? parseTimestamp(entry.getTimestamp().getValue()) : null;
+    }
+
+    private static java.time.OffsetDateTime parseTimestamp(String value) {
+        return java.time.OffsetDateTime.parse(value);
     }
 
     /**
