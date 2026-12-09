@@ -10,12 +10,14 @@ package org.opendaylight.transportpce.servicehandler.impl;
 import com.google.common.util.concurrent.ListenableFuture;
 import java.util.Optional;
 import org.opendaylight.transportpce.common.OperationResult;
+import org.opendaylight.transportpce.common.ResponseCodes;
 import org.opendaylight.transportpce.servicehandler.ModelMappingUtils;
 import org.opendaylight.transportpce.servicehandler.ServiceInput;
 import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogMessages;
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.validation.ServiceCreateValidation;
@@ -34,21 +36,25 @@ import org.slf4j.LoggerFactory;
 public class ServiceReconfigureImpl implements ServiceReconfigure {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceReconfigureImpl.class);
     private static final String SERVICE_RECONFIGURE_MSG = "serviceReconfigure: {}";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
     private RendererListener rendererListener;
     private NetworkListener networkListener;
     private RendererServiceWrapper rendererServiceWrapper;
+    private final ServiceRequestQueue requestQueue;
 
     public ServiceReconfigureImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener, NetworkListener networkListener,
-            RendererServiceWrapper rendererServiceWrapper) {
+            RendererServiceWrapper rendererServiceWrapper, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.networkListener = networkListener;
         this.rendererServiceWrapper = rendererServiceWrapper;
+        this.requestQueue = requestQueue;
     }
 
 
@@ -56,9 +62,22 @@ public class ServiceReconfigureImpl implements ServiceReconfigure {
     public ListenableFuture<RpcResult<ServiceReconfigureOutput>> invoke(ServiceReconfigureInput input) {
         String serviceName = input.getServiceName();
         LOG.info("RPC serviceReconfigure received for {}", serviceName);
+        return requestQueue.submit(serviceName, "service-reconfigure",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createCreateServiceReply(
+                        input, ResponseCodes.FINAL_ACK_NO, REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createCreateServiceReply(
+                        input, ResponseCodes.FINAL_ACK_YES, LogMessages.SERVICE_REQUEST_REJECTED,
+                        ResponseCodes.RESPONSE_FAILED));
+    }
+
+    private ListenableFuture<RpcResult<ServiceReconfigureOutput>> doInvoke(ServiceReconfigureInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
+        String serviceName = input.getServiceName();
         Optional<Services> servicesObject = this.serviceDataStoreOperations.getService(serviceName);
         if (servicesObject.isEmpty()) {
             LOG.warn(SERVICE_RECONFIGURE_MSG, LogMessages.serviceNotInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
                 input,
                 LogMessages.serviceNotInDS(serviceName));
@@ -68,6 +87,7 @@ public class ServiceReconfigureImpl implements ServiceReconfigure {
                 .validateServiceCreateRequest(new ServiceInput(input), RpcActions.ServiceReconfigure);
         if (!validationResult.isSuccess()) {
             LOG.warn(SERVICE_RECONFIGURE_MSG, LogMessages.ABORT_VALID_FAILED);
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
                     input,
                     validationResult.getResultMessage());
@@ -87,12 +107,16 @@ public class ServiceReconfigureImpl implements ServiceReconfigure {
                         ServiceNotificationTypes.ServiceDeleteResult, null);
         if (output == null) {
             LOG.error(SERVICE_RECONFIGURE_MSG, LogMessages.RENDERER_DELETE_FAILED);
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
                     input,
                     LogMessages.RENDERER_DELETE_FAILED);
                     //TODO check if RpcStatus.Successful is really expected here
         }
         LOG.info("RPC serviceReconfigure in progress...");
+        // delete chain handed over to the asynchronous notification chain; the
+        // reconfigure request completes when the relaunched create chain reaches
+        // its renderer implementation result
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createCreateServiceReply(
                 input,

@@ -19,6 +19,7 @@ import org.opendaylight.transportpce.common.StringConstants;
 import org.opendaylight.transportpce.networkmodel.service.NetworkModelService;
 import org.opendaylight.transportpce.pce.service.PathComputationService;
 import org.opendaylight.transportpce.servicehandler.ServiceInput;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.networkutils.rev250902.OtnLinkType;
@@ -63,16 +64,24 @@ public class RendererNotificationHandler implements RendererListener {
     private Boolean tempService;
     private NotificationPublishService notificationPublishService;
     private final NetworkModelService networkModelService;
+    private final ServiceRequestQueue requestQueue;
 
     @Activate
     public RendererNotificationHandler(@Reference PathComputationService pathComputationService,
             @Reference NotificationPublishService notificationPublishService,
             @Reference NetworkModelService networkModelService) {
+        this(pathComputationService, notificationPublishService, networkModelService, null);
+    }
+
+    public RendererNotificationHandler(PathComputationService pathComputationService,
+            NotificationPublishService notificationPublishService,
+            NetworkModelService networkModelService, ServiceRequestQueue requestQueue) {
         this.pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.input = null;
         this.tempService = false;
         this.notificationPublishService = notificationPublishService;
         this.networkModelService = networkModelService;
+        this.requestQueue = requestQueue;
     }
 
     public CompositeListener getCompositeListener() {
@@ -127,17 +136,20 @@ public class RendererNotificationHandler implements RendererListener {
                         .setOperationalState(service.getOperationalState())
                         .setPublisherName(PUBLISHER)
                         .build());
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
                 return;
             case Pending:
                 LOG.warn("Renderer service delete returned a Pending RpcStatusEx code!");
                 return;
             default:
                 LOG.error("Renderer service delete returned an unknown RpcStatusEx code!");
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
                 return;
         }
         LOG.info("Service '{}' deleted !", notification.getServiceName());
         if (this.input == null) {
             LOG.error("ServiceInput parameter is null !");
+            notifyRequestCompleted(serviceRpcResultSp.getServiceName());
             return;
         }
         LOG.info("sending PCE cancel resource reserve for '{}'", this.input.getServiceName());
@@ -154,6 +166,9 @@ public class RendererNotificationHandler implements RendererListener {
         switch (serviceRpcResultSp.getStatus()) {
             case Successful:
                 onSuccededServiceImplementation(notification);
+                // terminal end of the create chain: service is implemented, no further
+                // PCE/CRR notification will arrive for this request
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
                 break;
             case Failed:
                 onFailedServiceImplementation(notification.getServiceName());
@@ -163,6 +178,7 @@ public class RendererNotificationHandler implements RendererListener {
                 break;
             default:
                 LOG.warn("Service Implementation has an unknown RpcStatusEx code");
+                notifyRequestCompleted(serviceRpcResultSp.getServiceName());
                 break;
         }
     }
@@ -364,6 +380,19 @@ public class RendererNotificationHandler implements RendererListener {
         }
         if (!deleteServiceOperationResult.isSuccess()) {
             LOG.warn("{}Service was not removed from datastore!", serviceType);
+        }
+        notifyRequestCompleted(serviceName);
+    }
+
+    /**
+     * Notify the service request queue that the request of the given service name
+     * has reached a terminal state. No-op if no queue is wired.
+     *
+     * @param serviceName service name of the finished request
+     */
+    private void notifyRequestCompleted(String serviceName) {
+        if (requestQueue != null) {
+            requestQueue.requestCompleted(serviceName);
         }
     }
 

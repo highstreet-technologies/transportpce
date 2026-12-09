@@ -483,6 +483,25 @@ public final class ModelMappingUtils {
             .buildFuture();
     }
 
+    public static ListenableFuture<RpcResult<ServiceReconfigureOutput>> createCreateServiceReply(
+            ServiceReconfigureInput input, String finalAck, String message, String responseCode) {
+        return RpcResultBuilder
+            .success(
+                new ServiceReconfigureOutputBuilder()
+                    .setConfigurationResponseCommon(
+                        new ConfigurationResponseCommonBuilder()
+                            .setAckFinalIndicator(finalAck)
+                            .setResponseMessage(message)
+                            .setResponseCode(responseCode)
+                            .setRequestId(
+                                input.getSdncRequestHeader() == null
+                                    ? null
+                                    : input.getSdncRequestHeader().getRequestId())
+                            .build())
+                    .build())
+            .buildFuture();
+    }
+
     public static ListenableFuture<RpcResult<ServiceRerouteOutput>> createRerouteServiceReply(
             ServiceRerouteInput input, String finalAckYes, String message, String responseCode) {
         return RpcResultBuilder

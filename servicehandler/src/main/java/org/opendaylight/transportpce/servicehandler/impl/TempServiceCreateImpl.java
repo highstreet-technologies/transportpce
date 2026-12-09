@@ -16,6 +16,7 @@ import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogM
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.validation.ServiceCreateValidation;
@@ -33,31 +34,46 @@ import org.slf4j.LoggerFactory;
 public class TempServiceCreateImpl implements TempServiceCreate {
     private static final Logger LOG = LoggerFactory.getLogger(TempServiceCreateImpl.class);
     private static final String TEMP_SERVICE_CREATE_MSG = "tempServiceCreate: {}";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
     private RendererListener rendererListener;
     private NetworkListener networkListener;
     private PCEServiceWrapper pceServiceWrapper;
+    private final ServiceRequestQueue requestQueue;
 
     public TempServiceCreateImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener, NetworkListener networkListener,
-            PCEServiceWrapper pceServiceWrapper) {
+            PCEServiceWrapper pceServiceWrapper, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.networkListener = networkListener;
         this.pceServiceWrapper = pceServiceWrapper;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<TempServiceCreateOutput>> invoke(TempServiceCreateInput input) {
         LOG.info("RPC tempServiceCreate received");
+        return requestQueue.submit(input.getCommonId(), "temp-service-create",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_NO,
+                        REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_YES,
+                        LogMessages.SERVICE_REQUEST_REJECTED, ResponseCodes.RESPONSE_FAILED));
+    }
+
+    private ListenableFuture<RpcResult<TempServiceCreateOutput>> doInvoke(TempServiceCreateInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
         // Validation
         OperationResult validationResult = ServiceCreateValidation.validateServiceCreateRequest(
                 new ServiceInput(input), RpcActions.TempServiceCreate);
         if (!validationResult.isSuccess()) {
             LOG.warn(TEMP_SERVICE_CREATE_MSG, LogMessages.ABORT_VALID_FAILED);
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     validationResult.getResultMessage(), ResponseCodes.RESPONSE_FAILED);
@@ -67,6 +83,7 @@ public class TempServiceCreateImpl implements TempServiceCreate {
         String commonId = input.getCommonId();
         if (this.serviceDataStoreOperations.getTempService(commonId).isPresent()) {
             LOG.warn(TEMP_SERVICE_CREATE_MSG, LogMessages.serviceInDS("Temp (" + commonId + ")"));
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.serviceInDS("Temp (" + commonId + ")"), ResponseCodes.RESPONSE_FAILED);
         }
@@ -85,11 +102,14 @@ public class TempServiceCreateImpl implements TempServiceCreate {
         PathComputationRequestOutput output = this.pceServiceWrapper.performPCE(input, true);
         if (output == null) {
             LOG.warn(TEMP_SERVICE_CREATE_MSG, LogMessages.ABORT_PCE_FAILED);
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.PCE_FAILED, ResponseCodes.RESPONSE_FAILED);
         }
         LOG.info("RPC tempServiceCreate in progress...");
+        // PCE calculation handed over to the asynchronous notification chain; the
+        // request completes when the renderer implementation result arrives
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createCreateServiceReply(
                 input, common.getAckFinalIndicator(),

@@ -17,6 +17,7 @@ import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogM
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.validation.ServiceCreateValidation;
@@ -40,6 +41,8 @@ public class ServiceCreateImpl implements ServiceCreate {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceCreateImpl.class);
     private static final String SERVICE_CREATE_MSG = "serviceCreate: {}";
     private static final String PUBLISHER = "ServiceHandler";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
@@ -47,36 +50,51 @@ public class ServiceCreateImpl implements ServiceCreate {
     private NetworkListener networkListener;
     private PCEServiceWrapper pceServiceWrapper;
     private NotificationPublishService notificationPublishService;
+    private final ServiceRequestQueue requestQueue;
 
     public ServiceCreateImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener, NetworkListener networkListener,
-            PCEServiceWrapper pceServiceWrapper, NotificationPublishService notificationPublishService) {
+            PCEServiceWrapper pceServiceWrapper, NotificationPublishService notificationPublishService,
+            ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.networkListener = networkListener;
         this.pceServiceWrapper = pceServiceWrapper;
         this.notificationPublishService = notificationPublishService;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<ServiceCreateOutput>> invoke(ServiceCreateInput input) {
         LOG.info("RPC serviceCreate received");
+        return requestQueue.submit(input.getServiceName(), "service-create",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_NO,
+                        REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_YES,
+                        LogMessages.SERVICE_REQUEST_REJECTED, ResponseCodes.RESPONSE_FAILED));
+    }
+
+    private ListenableFuture<RpcResult<ServiceCreateOutput>> doInvoke(ServiceCreateInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
         // Validation
         OperationResult validationResult = ServiceCreateValidation.validateServiceCreateRequest(
                 new ServiceInput(input), RpcActions.ServiceCreate);
         if (!validationResult.isSuccess()) {
             LOG.warn(SERVICE_CREATE_MSG, LogMessages.ABORT_VALID_FAILED);
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(
-                    input, ResponseCodes.FINAL_ACK_YES,
-                    validationResult.getResultMessage(), ResponseCodes.RESPONSE_FAILED);
+                input, ResponseCodes.FINAL_ACK_YES,
+                validationResult.getResultMessage(), ResponseCodes.RESPONSE_FAILED);
         }
         //Check any presence of services with the same nameequipmentNotification
         String serviceName = input.getServiceName();
         if (this.serviceDataStoreOperations.getService(serviceName).isPresent()) {
             LOG.warn(SERVICE_CREATE_MSG, LogMessages.serviceInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_YES,
-                    LogMessages.serviceInDS(serviceName), ResponseCodes.RESPONSE_FAILED);
+                LogMessages.serviceInDS(serviceName), ResponseCodes.RESPONSE_FAILED);
         }
         // TODO: Here we also have to check if there is an associated temp-service.
         // TODO: If there is one, delete it from the temp-service-list??
@@ -106,10 +124,13 @@ public class ServiceCreateImpl implements ServiceCreate {
                     .setOperationalState(State.Degraded)
                     .setPublisherName(PUBLISHER)
                     .build());
+            handle.completed();
             return ModelMappingUtils.createCreateServiceReply(input, ResponseCodes.FINAL_ACK_YES,
-                    LogMessages.PCE_FAILED, ResponseCodes.RESPONSE_FAILED);
+                LogMessages.PCE_FAILED, ResponseCodes.RESPONSE_FAILED);
         }
         LOG.info("RPC serviceCreate in progress...");
+        // PCE calculation handed over to the asynchronous notification chain; the
+        // request completes when the renderer implementation result arrives
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createCreateServiceReply(
                 input, common.getAckFinalIndicator(),

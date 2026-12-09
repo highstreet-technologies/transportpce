@@ -14,6 +14,7 @@ import org.opendaylight.transportpce.common.ResponseCodes;
 import org.opendaylight.transportpce.servicehandler.ModelMappingUtils;
 import org.opendaylight.transportpce.servicehandler.ServiceInput;
 import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogMessages;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.PathComputationRerouteRequestOutput;
@@ -34,23 +35,39 @@ import org.slf4j.LoggerFactory;
 
 public class ServiceRerouteImpl implements ServiceReroute {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceRerouteImpl.class);
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PCEServiceWrapper pceServiceWrapper;
+    private final ServiceRequestQueue requestQueue;
 
     public ServiceRerouteImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
-            PCEServiceWrapper pceServiceWrapper) {
+            PCEServiceWrapper pceServiceWrapper, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceServiceWrapper = pceServiceWrapper;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<ServiceRerouteOutput>> invoke(ServiceRerouteInput input) {
         String serviceName = input.getServiceName();
         LOG.info("RPC serviceReroute received for {}", serviceName);
+        return requestQueue.submit(serviceName, "service-reroute",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createRerouteServiceReply(input, ResponseCodes.FINAL_ACK_NO,
+                        REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createRerouteServiceReply(input, ResponseCodes.FINAL_ACK_YES,
+                        LogMessages.SERVICE_REQUEST_REJECTED, ResponseCodes.RESPONSE_FAILED));
+    }
+
+    private ListenableFuture<RpcResult<ServiceRerouteOutput>> doInvoke(ServiceRerouteInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
+        String serviceName = input.getServiceName();
         Optional<Services> servicesObject = this.serviceDataStoreOperations.getService(serviceName);
         if (servicesObject.isEmpty()) {
             LOG.warn("serviceReroute: {}", LogMessages.serviceNotInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createRerouteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.serviceNotInDS(serviceName),
@@ -59,6 +76,7 @@ public class ServiceRerouteImpl implements ServiceReroute {
         Optional<ServicePaths> servicePathsObject = this.serviceDataStoreOperations.getServicePath(serviceName);
         if (servicePathsObject.isEmpty()) {
             LOG.warn("serviceReroute: {}", LogMessages.servicePathNotInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createRerouteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.servicePathNotInDS(serviceName),
@@ -95,6 +113,8 @@ public class ServiceRerouteImpl implements ServiceReroute {
                                 .getResource())
                             .getTpId())
                     .build());
+        // reroute is fully synchronous: no asynchronous notification tail follows
+        handle.completed();
         if (output == null) {
             LOG.error("serviceReroute: {}", LogMessages.PCE_FAILED);
             return ModelMappingUtils.createRerouteServiceReply(

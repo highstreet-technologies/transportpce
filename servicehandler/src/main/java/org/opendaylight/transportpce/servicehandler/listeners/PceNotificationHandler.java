@@ -16,6 +16,7 @@ import org.opendaylight.transportpce.pce.service.PathComputationService;
 import org.opendaylight.transportpce.renderer.provisiondevice.RendererServiceOperations;
 import org.opendaylight.transportpce.servicehandler.ModelMappingUtils;
 import org.opendaylight.transportpce.servicehandler.ServiceInput;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.pce.rev240205.PathComputationRequestOutputBuilder;
@@ -52,6 +53,7 @@ public class PceNotificationHandler implements PceListener {
     private Boolean tempService;
     private Boolean serviceFeasiblity;
     private NotificationPublishService notificationPublishService;
+    private final ServiceRequestQueue requestQueue;
 
     @Activate
     public PceNotificationHandler(
@@ -59,6 +61,16 @@ public class PceNotificationHandler implements PceListener {
             @Reference PathComputationService pathComputationService,
             @Reference NotificationPublishService notificationPublishService,
             @Reference ServiceDataStoreOperations serviceDataStoreOperations) {
+        this(rendererServiceOperations, pathComputationService, notificationPublishService,
+                serviceDataStoreOperations, null);
+    }
+
+    public PceNotificationHandler(
+            RendererServiceOperations rendererServiceOperations,
+            PathComputationService pathComputationService,
+            NotificationPublishService notificationPublishService,
+            ServiceDataStoreOperations serviceDataStoreOperations,
+            ServiceRequestQueue requestQueue) {
         this.rendererServiceOperations = rendererServiceOperations;
         this.pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.serviceDataStoreOperations = serviceDataStoreOperations;
@@ -67,6 +79,7 @@ public class PceNotificationHandler implements PceListener {
         this.tempService = false;
         this.serviceFeasiblity = false;
         this.notificationPublishService = notificationPublishService;
+        this.requestQueue = requestQueue;
     }
 
     public CompositeListener getCompositeListener() {
@@ -103,10 +116,15 @@ public class PceNotificationHandler implements PceListener {
                 notification);
 
         if (!checkStatus(notification)) {
+            if (serviceFeasiblity) {
+                // feasibility check terminates here; no renderer tail follows
+                notifyRequestCompleted(notification.getServiceName());
+            }
             return;
         }
         if (servicePathRpcResult.getPathDescription() == null) {
             LOG.error("'PathDescription' parameter is null ");
+            notifyRequestCompleted(notification.getServiceName());
             return;
         }
         PathDescription pathDescription =
@@ -117,10 +135,12 @@ public class PceNotificationHandler implements PceListener {
         LOG.info("PathDescription gets : {}", pathDescription);
         if (serviceFeasiblity) {
             LOG.warn("service-feasibility-check RPC ");
+            notifyRequestCompleted(notification.getServiceName());
             return;
         }
         if (input == null) {
             LOG.error("Input is null !");
+            notifyRequestCompleted(notification.getServiceName());
             return;
         }
         OperationResult operationResult = null;
@@ -226,6 +246,7 @@ public class PceNotificationHandler implements PceListener {
         } else if (servicePathRpcResult.getStatus() != RpcStatusEx.Successful
                 && servicePathRpcResult.getStatus() != RpcStatusEx.Failed) {
             LOG.error("PCE cancel returned an unknown RpcStatusEx code !");
+            notifyRequestCompleted(servicePathRpcResult.getServiceName());
             return;
         }
         PublishNotificationProcessServiceBuilder nbiNotificationBuilder;
@@ -265,6 +286,7 @@ public class PceNotificationHandler implements PceListener {
                     .setMessage("ServiceDelete request failed ...")
                     .setOperationalState(serviceOpState)
                     .build());
+            notifyRequestCompleted(servicePathRpcResult.getServiceName());
             return;
         }
         LOG.info("PCE cancel resource done OK !");
@@ -303,9 +325,31 @@ public class PceNotificationHandler implements PceListener {
          * if it was an RPC serviceReconfigure, re-launch PCR.
          */
         if (this.serviceReconfigure) {
+            // the reconfigured create chain continues; do NOT release the queue slot
+            // here - the renderer implementation result of the relaunched create
+            // chain will terminate the request
             LOG.info("cancel resource reserve done, relaunching PCE path computation ...");
+            if (requestQueue != null) {
+                // reconfigure chains run delete + create back to back; restart the
+                // dynamic timeout for the follow-up create chain
+                requestQueue.requestContinues(servicePathRpcResult.getServiceName());
+            }
             this.pceServiceWrapper.performPCE(input.getServiceCreateInput(), true);
             this.serviceReconfigure = false;
+            return;
+        }
+        notifyRequestCompleted(servicePathRpcResult.getServiceName());
+    }
+
+    /**
+     * Notify the service request queue that the request of the given service name
+     * has reached a terminal state. No-op if no queue is wired.
+     *
+     * @param serviceName service name of the finished request
+     */
+    private void notifyRequestCompleted(String serviceName) {
+        if (requestQueue != null) {
+            requestQueue.requestCompleted(serviceName);
         }
     }
 

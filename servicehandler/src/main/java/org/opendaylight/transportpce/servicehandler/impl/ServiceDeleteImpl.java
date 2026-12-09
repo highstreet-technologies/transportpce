@@ -17,6 +17,7 @@ import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogM
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.validation.checks.ComplianceCheckResult;
@@ -42,6 +43,8 @@ public class ServiceDeleteImpl implements ServiceDelete {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceDeleteImpl.class);
     private static final String SERVICE_DELETE_MSG = "serviceDelete: {}";
     private static final String PUBLISHER = "ServiceHandler";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
@@ -49,23 +52,35 @@ public class ServiceDeleteImpl implements ServiceDelete {
     private NetworkListener networkListener;
     private RendererServiceWrapper rendererServiceWrapper;
     private NotificationPublishService notificationPublishService;
+    private final ServiceRequestQueue requestQueue;
 
     public ServiceDeleteImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener, NetworkListener networkListener,
             RendererServiceWrapper rendererServiceWrapper,
-            NotificationPublishService notificationPublishService) {
+            NotificationPublishService notificationPublishService, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.networkListener = networkListener;
         this.rendererServiceWrapper = rendererServiceWrapper;
         this.notificationPublishService = notificationPublishService;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<ServiceDeleteOutput>> invoke(ServiceDeleteInput input) {
         String serviceName = input.getServiceDeleteReqInfo().getServiceName();
         LOG.info("RPC serviceDelete request received for {}", serviceName);
+        return requestQueue.submit(serviceName, "service-delete",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createDeleteServiceReply(input, ResponseCodes.FINAL_ACK_NO,
+                        REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createDeleteServiceReply(input, ResponseCodes.FINAL_ACK_YES,
+                        LogMessages.SERVICE_REQUEST_REJECTED, ResponseCodes.RESPONSE_FAILED));
+    }
+
+    private ListenableFuture<RpcResult<ServiceDeleteOutput>> doInvoke(ServiceDeleteInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
         /*
          * Upon receipt of service-deleteService RPC, service header and sdnc-request
          * header compliance are verified.
@@ -76,14 +91,17 @@ public class ServiceDeleteImpl implements ServiceDelete {
                 input.getSdncRequestHeader(), null, RpcActions.ServiceDelete, false, true);
         if (!serviceHandlerCheckResult.hasPassed()) {
             LOG.warn(SERVICE_DELETE_MSG, LogMessages.ABORT_SERVICE_NON_COMPLIANT);
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.SERVICE_NON_COMPLIANT, ResponseCodes.RESPONSE_FAILED);
         }
         //Check presence of service to be deleted
+        String serviceName = input.getServiceDeleteReqInfo().getServiceName();
         Optional<Services> serviceOpt = this.serviceDataStoreOperations.getService(serviceName);
         if (serviceOpt.isEmpty()) {
             LOG.warn(SERVICE_DELETE_MSG, LogMessages.serviceNotInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.serviceNotInDS(serviceName), ResponseCodes.RESPONSE_FAILED);
@@ -116,12 +134,15 @@ public class ServiceDeleteImpl implements ServiceDelete {
                     .setResponseFailed(LogMessages.RENDERER_DELETE_FAILED)
                     .setPublisherName(PUBLISHER)
                     .build());
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.RENDERER_DELETE_FAILED, ResponseCodes.RESPONSE_FAILED);
         }
 
         LOG.debug("RPC serviceDelete in progress...");
+        // renderer delete handed over to the asynchronous notification chain; the
+        // request completes when the PCE cancel-resource-reserve chain finishes
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createDeleteServiceReply(
                 input, common.getAckFinalIndicator(),

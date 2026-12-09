@@ -41,6 +41,7 @@ import org.opendaylight.transportpce.servicehandler.catalog.CatalogDataStoreOper
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
@@ -124,6 +125,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     private static final int NUM_THREADS = 5;
     private PCEServiceWrapper pceServiceWrapper;
     private RendererServiceWrapper rendererServiceWrapper;
+    private ServiceRequestQueue requestQueue;
 
     @BeforeEach
     void setUp() {
@@ -141,13 +143,14 @@ public class ServicehandlerImplTest extends AbstractTest {
         pathDescription = ServiceDataUtils.createPathDescription(0,1,0,1);
         pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.rendererServiceWrapper = new RendererServiceWrapper(rendererServiceOperations, notificationPublishService);
+        this.requestQueue = new ServiceRequestQueue(() -> 10);
     }
 
     @Test
     void testRpcRegistration() {
         new ServicehandlerImpl(rpcProviderService, serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
                 networkModelListenerImpl, catalogDataStoreOperations, pathComputationService, rendererServiceOperations,
-                notificationPublishService);
+                notificationPublishService, getDataBroker());
         verify(rpcProviderService, times(1)).registerRpcImplementations(any(ServiceCreateImpl.class),
                 any(ServiceDeleteImpl.class), any(ServiceFeasibilityCheckImpl.class), any(ServiceReconfigureImpl.class),
                 any(ServiceRestorationImpl.class), any(ServiceRerouteImpl.class), any(TempServiceCreateImpl.class),
@@ -159,7 +162,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void createServiceShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<ServiceCreateOutput>> result =
             new ServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                    networkModelListenerImpl, pceServiceWrapper, notificationPublishService)
+                    networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue)
                 .invoke(new ServiceCreateInputBuilder().build());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -178,7 +181,7 @@ public class ServicehandlerImplTest extends AbstractTest {
                                 .build()));
         ListenableFuture<RpcResult<ServiceCreateOutput>> result =
             new ServiceCreateImpl(serviceDSOperations, pceListenerImpl, rendererListenerImpl,
-                    networkModelListenerImpl, pceServiceWrapper, notificationPublishService)
+                    networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue)
                 .invoke(serviceCreateInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -192,7 +195,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         when(pathComputationService.pathComputationRequest(any())).thenReturn(Futures.immediateFuture(any()));
         ListenableFuture<RpcResult<ServiceCreateOutput>> result =
                 new ServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper, notificationPublishService)
+                        networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue)
                     .invoke(serviceCreateInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -205,7 +208,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void deleteServiceShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<ServiceDeleteOutput>> result =
                 new ServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService)
+                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService, requestQueue)
                     .invoke(new ServiceDeleteInputBuilder()
                             .setServiceDeleteReqInfo(new ServiceDeleteReqInfoBuilder()
                                     .setServiceName("")
@@ -222,7 +225,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void deleteServiceShouldBeFailedWithNonExistService() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<ServiceDeleteOutput>> result =
                 new ServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService)
+                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService, requestQueue)
                     .invoke(serviceDeleteInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -237,7 +240,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         serviceDataStoreOperations.createService(serviceCreateInput);
         ListenableFuture<RpcResult<ServiceDeleteOutput>> result =
                 new ServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService)
+                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService, requestQueue)
                     .invoke(serviceDeleteInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -250,7 +253,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void serviceFeasibilityCheckShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<ServiceFeasibilityCheckOutput>> result =
                 new ServiceFeasibilityCheckImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper)
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue)
                     .invoke(new ServiceFeasibilityCheckInputBuilder().build());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -265,7 +268,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         when(pathComputationService.pathComputationRequest(any())).thenReturn(Futures.immediateFuture(any()));
         ListenableFuture<RpcResult<ServiceFeasibilityCheckOutput>> result =
                 new ServiceFeasibilityCheckImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper)
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue)
                     .invoke(ServiceDataUtils.buildServiceFeasibilityCheckInput());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -278,7 +281,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void serviceReconfigureShouldBeFailedWithEmptyInput() throws InterruptedException {
         ListenableFuture<RpcResult<ServiceReconfigureOutput>> result =
                 new ServiceReconfigureImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(new ServiceReconfigureInputBuilder().setServiceName("").build());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -290,7 +293,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         //action -> service reconfigure
         ListenableFuture<RpcResult<ServiceReconfigureOutput>> result =
                 new ServiceReconfigureImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(serviceReconfigureInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -306,7 +309,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         //ServiceReconfigureInput is created with the same service information that is created before
         ListenableFuture<RpcResult<ServiceReconfigureOutput>> result =
                 new ServiceReconfigureImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(serviceReconfigureInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -316,7 +319,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void serviceReRestorationShouldBeFailedWithEmptyInput() throws InterruptedException {
         ListenableFuture<RpcResult<ServiceRestorationOutput>> result =
                 new ServiceRestorationImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(new ServiceRestorationInputBuilder()
                             .setServiceName("")
                             .build());
@@ -329,7 +332,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         //action -> service restore
         ListenableFuture<RpcResult<ServiceRestorationOutput>> result =
                 new ServiceRestorationImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(serviceRestorationInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -345,7 +348,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         //ServiceRestorationInput is created with the same service information that is created before
         ListenableFuture<RpcResult<ServiceRestorationOutput>> result =
                 new ServiceRestorationImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper)
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue)
                     .invoke(serviceRestorationInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -354,7 +357,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     @Test
     void serviceRerouteShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<ServiceRerouteOutput>> result =
-                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper)
+                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper, requestQueue)
                     .invoke(new ServiceRerouteInputBuilder()
                             .setServiceName("")
                             .build());
@@ -369,7 +372,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void serviceRerouteShouldBeFailedWithNonExistService() throws ExecutionException, InterruptedException {
         //action -> service reconfigure
         ListenableFuture<RpcResult<ServiceRerouteOutput>> result =
-                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper)
+                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper, requestQueue)
                     .invoke(serviceRerouteInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -437,7 +440,7 @@ public class ServicehandlerImplTest extends AbstractTest {
                         .build());
         serviceDataStoreOperations.createService(serviceCreateInput);
         ListenableFuture<RpcResult<ServiceRerouteOutput>> result =
-                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper)
+                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper, requestQueue)
                     .invoke(serviceRerouteInput);
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -450,7 +453,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void tempServiceDeleteShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<TempServiceDeleteOutput>> result =
                 new TempServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        rendererServiceWrapper)
+                        rendererServiceWrapper, requestQueue)
                     .invoke(new TempServiceDeleteInputBuilder()
                             .setCommonId("")
                             .build());
@@ -469,7 +472,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void tempServiceDeleteShouldBeFailedWithNonExistService() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<TempServiceDeleteOutput>> result =
                 new TempServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        rendererServiceWrapper)
+                        rendererServiceWrapper, requestQueue)
                     .invoke(ServiceDataUtils.buildTempServiceDeleteInput());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -486,7 +489,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         serviceDataStoreOperations.createTempService(createInput, pathDescription);
         ListenableFuture<RpcResult<TempServiceDeleteOutput>> result =
                 new TempServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        rendererServiceWrapper)
+                        rendererServiceWrapper, requestQueue)
                     .invoke(ServiceDataUtils.buildTempServiceDeleteInput(createInput.getCommonId()));
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -499,7 +502,7 @@ public class ServicehandlerImplTest extends AbstractTest {
     void tempServiceCreateShouldBeFailedWithEmptyInput() throws ExecutionException, InterruptedException {
         ListenableFuture<RpcResult<TempServiceCreateOutput>> result =
                 new TempServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper)
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue)
                     .invoke(new TempServiceCreateInputBuilder().build());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -519,7 +522,7 @@ public class ServicehandlerImplTest extends AbstractTest {
                         .build()));
         ListenableFuture<RpcResult<TempServiceCreateOutput>> result =
                 new TempServiceCreateImpl(serviceDSOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper)
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue)
                     .invoke(ServiceDataUtils.buildTempServiceCreateInput());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();
@@ -537,7 +540,7 @@ public class ServicehandlerImplTest extends AbstractTest {
         when(pathComputationService.pathComputationRequest(any())).thenReturn(Futures.immediateFuture(any()));
         ListenableFuture<RpcResult<TempServiceCreateOutput>> result =
                 new TempServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper)
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue)
                     .invoke(ServiceDataUtils.buildTempServiceCreateInput());
         result.addListener(() -> endSignal.countDown(), executorService);
         endSignal.await();

@@ -19,6 +19,7 @@ import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogM
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.yang.gen.v1.http.org.openroadm.common.service.types.rev250110.RpcActions;
@@ -44,31 +45,45 @@ import org.slf4j.LoggerFactory;
 public class ServiceRestorationImpl implements ServiceRestoration {
     private static final Logger LOG = LoggerFactory.getLogger(ServiceRestorationImpl.class);
     private static final String SERVICE_RESTORATION_MSG = "serviceRestoration: {}";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
     private RendererListener rendererListener;
     private NetworkListener networkListener;
     private RendererServiceWrapper rendererServiceWrapper;
+    private final ServiceRequestQueue requestQueue;
 
     public ServiceRestorationImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener, NetworkListener networkListener,
-            RendererServiceWrapper rendererServiceWrapper) {
+            RendererServiceWrapper rendererServiceWrapper, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.networkListener = networkListener;
         this.rendererServiceWrapper = rendererServiceWrapper;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<ServiceRestorationOutput>> invoke(ServiceRestorationInput input) {
         String serviceName = input.getServiceName();
         LOG.info("RPC serviceRestoration received for {}", serviceName);
+        return requestQueue.submit(serviceName, "service-restoration",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createRestoreServiceReply(REQUEST_QUEUED_MSG),
+                () -> ModelMappingUtils.createRestoreServiceReply(LogMessages.SERVICE_REQUEST_REJECTED));
+    }
+
+    private ListenableFuture<RpcResult<ServiceRestorationOutput>> doInvoke(ServiceRestorationInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
+        String serviceName = input.getServiceName();
         Optional<Services> servicesObject = this.serviceDataStoreOperations.getService(serviceName);
 
         if (servicesObject.isEmpty()) {
             LOG.warn(SERVICE_RESTORATION_MSG, LogMessages.serviceNotInDS(serviceName));
+            handle.completed();
             return ModelMappingUtils.createRestoreServiceReply(
                     LogMessages.serviceNotInDS(serviceName));
         }
@@ -78,6 +93,7 @@ public class ServiceRestorationImpl implements ServiceRestoration {
 
         if (state == State.InService) {
             LOG.error(SERVICE_RESTORATION_MSG, LogMessages.serviceInService(serviceName));
+            handle.completed();
             return ModelMappingUtils.createRestoreServiceReply(
                     LogMessages.serviceInService(serviceName));
         }
@@ -129,9 +145,13 @@ public class ServiceRestorationImpl implements ServiceRestoration {
                 ServiceNotificationTypes.ServiceDeleteResult, null);
         if (output == null) {
             LOG.error(SERVICE_RESTORATION_MSG, LogMessages.RENDERER_DELETE_FAILED);
+            handle.completed();
             return ModelMappingUtils.createRestoreServiceReply(LogMessages.RENDERER_DELETE_FAILED);
         }
         LOG.info("RPC serviceRestore in progress...");
+        // delete chain handed over to the asynchronous notification chain; the
+        // restoration request completes when the relaunched create chain reaches
+        // its renderer implementation result
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createRestoreServiceReply(common.getResponseMessage());
     }

@@ -89,6 +89,7 @@ import org.opendaylight.transportpce.servicehandler.listeners.NetworkModelNotifi
 import org.opendaylight.transportpce.servicehandler.listeners.PceNotificationHandler;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererNotificationHandler;
 import org.opendaylight.transportpce.servicehandler.listeners.ServiceListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperationsImpl;
 import org.opendaylight.transportpce.tapi.impl.TapiProvider;
@@ -252,12 +253,16 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
 
         LOG.info("Creating service-handler beans ...");
         ServiceDataStoreOperations serviceDataStoreOperations = new ServiceDataStoreOperationsImpl(dataBroker);
+        // global queue serializing ALL service requests; handlers need it to report
+        // terminal request completions
+        ServiceRequestQueue requestQueue = new ServiceRequestQueue(
+                () -> readPortMappingNodeCount(dataBroker));
         RendererNotificationHandler rendererListener =
                 new RendererNotificationHandler(pathComputationService, notificationPublishService,
-                        networkModelService);
+                        networkModelService, requestQueue);
         PceNotificationHandler pceListenerImpl = new PceNotificationHandler(
                 rendererServiceOperations, pathComputationService,
-                notificationPublishService, serviceDataStoreOperations);
+                notificationPublishService, serviceDataStoreOperations, requestQueue);
         NetworkModelNotificationHandler networkListener = new NetworkModelNotificationHandler(
                 notificationPublishService, serviceDataStoreOperations);
         ServicehandlerImpl servicehandler = new ServicehandlerImpl(
@@ -271,7 +276,8 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
                         lightyServices.getAdapterContext().currentSerializer()),
                 pathComputationService,
                 rendererServiceOperations,
-                notificationPublishService);
+                notificationPublishService,
+                dataBroker);
         rpcRegistrations.add(servicehandler.getRegisteredRpc());
         servicehandlerProvider = new ServiceHandlerProvider(
                 dataBroker,
@@ -459,6 +465,36 @@ public class TransportPCEImpl extends AbstractLightyModule implements TransportP
                 deviceTransactionManager, ocMetaDataTransaction, networkTransaction);
         return new PortMappingImpl(dataBroker, portMappingVersion710, portMappingVersion221, portMappingVersion121,
                 ocPortMappingVersion190);
+    }
+
+    /**
+     * Number of nodes currently present in the portmapping datastore (CONFIGURATION).
+     * Used as input for the dynamic service request timeout.
+     *
+     * @return node count, 0 if the portmapping network cannot be read
+     */
+    private static int readPortMappingNodeCount(DataBroker broker) {
+        org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.portmapping.rev250905.Network network;
+        try (org.opendaylight.mdsal.binding.api.ReadTransaction readTx = broker.newReadOnlyTransaction()) {
+            network = readTx
+                    .read(org.opendaylight.mdsal.common.api.LogicalDatastoreType.CONFIGURATION,
+                            org.opendaylight.yangtools.binding.DataObjectIdentifier.builder(
+                                    org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce
+                                            .portmapping.rev250905.Network.class).build())
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .orElse(null);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("interrupted while reading portmapping node count for dynamic request timeout");
+            return 0;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            LOG.warn("failed to read portmapping node count for dynamic request timeout: {}", e.getMessage());
+            return 0;
+        }
+        if (network == null || network.getNodes() == null) {
+            return 0;
+        }
+        return network.nonnullNodes().size();
     }
 
     private OpenRoadmInterfaces initOpenRoadmInterfaces(MappingUtils mappingUtils, PortMapping portMapping) {

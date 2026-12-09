@@ -7,17 +7,22 @@
  */
 package org.opendaylight.transportpce.servicehandler.impl;
 
+import org.opendaylight.mdsal.binding.api.DataBroker;
 import org.opendaylight.mdsal.binding.api.NotificationPublishService;
 import org.opendaylight.mdsal.binding.api.RpcProviderService;
+import org.opendaylight.mdsal.common.api.LogicalDatastoreType;
 import org.opendaylight.transportpce.pce.service.PathComputationService;
 import org.opendaylight.transportpce.renderer.provisiondevice.RendererServiceOperations;
 import org.opendaylight.transportpce.servicehandler.catalog.CatalogDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.listeners.NetworkListener;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.PCEServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
+import org.opendaylight.yang.gen.v1.http.org.opendaylight.transportpce.portmapping.rev250905.Network;
+import org.opendaylight.yangtools.binding.DataObjectIdentifier;
 import org.opendaylight.yangtools.concepts.Registration;
 import org.osgi.service.component.annotations.Activate;
 import org.osgi.service.component.annotations.Component;
@@ -37,6 +42,7 @@ public class ServicehandlerImpl {
     private PCEServiceWrapper pceServiceWrapper;
     private RendererServiceWrapper rendererServiceWrapper;
     private Registration rpcRegistration;
+    private final ServiceRequestQueue requestQueue;
 
     @Activate
     public ServicehandlerImpl(@Reference RpcProviderService rpcProviderService,
@@ -47,25 +53,29 @@ public class ServicehandlerImpl {
             @Reference CatalogDataStoreOperations catalogDataStoreOperations,
             @Reference PathComputationService pathComputationService,
             @Reference RendererServiceOperations rendererServiceOperations,
-            @Reference NotificationPublishService notificationPublishService) {
+            @Reference NotificationPublishService notificationPublishService,
+            @Reference DataBroker dataBroker) {
         this.pceServiceWrapper = new PCEServiceWrapper(pathComputationService, notificationPublishService);
         this.rendererServiceWrapper = new RendererServiceWrapper(rendererServiceOperations, notificationPublishService);
+        // global queue serializing ALL service requests; the dynamic timeout scales
+        // with the number of nodes in the portmapping datastore
+        this.requestQueue = new ServiceRequestQueue(() -> readNodeCount(dataBroker));
         this.rpcRegistration = rpcProviderService.registerRpcImplementations(
                 new ServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper, notificationPublishService),
+                        networkModelListenerImpl, pceServiceWrapper, notificationPublishService, requestQueue),
                 new ServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService),
+                        networkModelListenerImpl, rendererServiceWrapper, notificationPublishService, requestQueue),
                 new ServiceFeasibilityCheckImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper),
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue),
                 new ServiceReconfigureImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper),
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue),
                 new ServiceRestorationImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, rendererServiceWrapper),
-                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper),
+                        networkModelListenerImpl, rendererServiceWrapper, requestQueue),
+                new ServiceRerouteImpl(serviceDataStoreOperations, pceServiceWrapper, requestQueue),
                 new TempServiceCreateImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        networkModelListenerImpl, pceServiceWrapper),
+                        networkModelListenerImpl, pceServiceWrapper, requestQueue),
                 new TempServiceDeleteImpl(serviceDataStoreOperations, pceListenerImpl, rendererListenerImpl,
-                        rendererServiceWrapper),
+                        rendererServiceWrapper, requestQueue),
                 new AddOpenroadmOperationalModesToCatalogImpl(catalogDataStoreOperations),
                 new AddSpecificOperationalModesToCatalogImpl(catalogDataStoreOperations));
         LOG.info("ServicehandlerImpl Initiated");
@@ -74,11 +84,32 @@ public class ServicehandlerImpl {
     @Deactivate
     public void close() {
         this.rpcRegistration.close();
+        this.requestQueue.close();
         LOG.info("ServicehandlerImpl Closed");
     }
 
     public Registration getRegisteredRpc() {
         return rpcRegistration;
+    }
+
+    private static int readNodeCount(DataBroker dataBroker) {
+        DataObjectIdentifier<Network> portMappingNetworkIID = DataObjectIdentifier.builder(Network.class).build();
+        try (org.opendaylight.mdsal.binding.api.ReadTransaction readTx = dataBroker.newReadOnlyTransaction()) {
+            Network network = readTx.read(LogicalDatastoreType.CONFIGURATION, portMappingNetworkIID)
+                    .get(5, java.util.concurrent.TimeUnit.SECONDS)
+                    .orElse(null);
+            if (network == null || network.getNodes() == null) {
+                return 0;
+            }
+            return network.nonnullNodes().size();
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            LOG.warn("interrupted while reading portmapping node count for dynamic request timeout");
+            return 0;
+        } catch (java.util.concurrent.ExecutionException | java.util.concurrent.TimeoutException e) {
+            LOG.warn("failed to read portmapping node count for dynamic request timeout: {}", e.getMessage());
+            return 0;
+        }
     }
 
 
@@ -94,6 +125,7 @@ public class ServicehandlerImpl {
         public static final String ABORT_VALID_FAILED;
         public static final String ABORT_OR_TO_CATALOG_FAILED;
         public static final String ABORT_SPECIFIC_TO_CATALOG_FAILED;
+        public static final String SERVICE_REQUEST_REJECTED;
 
         // Static blocks are generated once and spare memory.
         static {
@@ -106,6 +138,7 @@ public class ServicehandlerImpl {
             ABORT_VALID_FAILED = "Aborting: validation of service create request failed";
             ABORT_OR_TO_CATALOG_FAILED = "Aborting: validation of add OR to catalog request failed";
             ABORT_SPECIFIC_TO_CATALOG_FAILED = "Aborting: validation of add Specific to catalog request failed";
+            SERVICE_REQUEST_REJECTED = "Service request rejected: request queue is full or closed";
         }
 
         public static String serviceInDS(String serviceName) {
@@ -128,4 +161,3 @@ public class ServicehandlerImpl {
         }
     }
 }
-

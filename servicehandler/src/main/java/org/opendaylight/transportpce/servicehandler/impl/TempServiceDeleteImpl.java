@@ -15,6 +15,7 @@ import org.opendaylight.transportpce.servicehandler.ServiceInput;
 import org.opendaylight.transportpce.servicehandler.impl.ServicehandlerImpl.LogMessages;
 import org.opendaylight.transportpce.servicehandler.listeners.PceListener;
 import org.opendaylight.transportpce.servicehandler.listeners.RendererListener;
+import org.opendaylight.transportpce.servicehandler.queue.ServiceRequestQueue;
 import org.opendaylight.transportpce.servicehandler.service.RendererServiceWrapper;
 import org.opendaylight.transportpce.servicehandler.service.ServiceDataStoreOperations;
 import org.opendaylight.transportpce.servicehandler.validation.checks.ComplianceCheckResult;
@@ -33,26 +34,40 @@ import org.slf4j.LoggerFactory;
 public class TempServiceDeleteImpl implements TempServiceDelete {
     private static final Logger LOG = LoggerFactory.getLogger(TempServiceDeleteImpl.class);
     private static final String TEMP_SERVICE_DELETE_MSG = "tempServiceDelete: {}";
+    private static final String REQUEST_QUEUED_MSG = "Service request queued: another service request is in "
+            + "progress, final result will be published via notification";
 
     private ServiceDataStoreOperations serviceDataStoreOperations;
     private PceListener pceListener;
     private RendererListener rendererListener;
     private RendererServiceWrapper rendererServiceWrapper;
+    private final ServiceRequestQueue requestQueue;
 
     public TempServiceDeleteImpl(final ServiceDataStoreOperations serviceDataStoreOperations,
             final PceListener pceListener, RendererListener rendererListener,
-            RendererServiceWrapper rendererServiceWrapper) {
+            RendererServiceWrapper rendererServiceWrapper, ServiceRequestQueue requestQueue) {
         this.serviceDataStoreOperations = serviceDataStoreOperations;
         this.pceListener = pceListener;
         this.rendererListener = rendererListener;
         this.rendererServiceWrapper = rendererServiceWrapper;
+        this.requestQueue = requestQueue;
     }
 
     @Override
     public ListenableFuture<RpcResult<TempServiceDeleteOutput>> invoke(TempServiceDeleteInput input) {
         String commonId = input.getCommonId();
         LOG.info("RPC temp serviceDelete request received for {}", commonId);
+        return requestQueue.submit(commonId, "temp-service-delete",
+                handle -> doInvoke(input, handle),
+                () -> ModelMappingUtils.createDeleteServiceReply(input, ResponseCodes.FINAL_ACK_NO,
+                        REQUEST_QUEUED_MSG, ResponseCodes.RESPONSE_OK),
+                () -> ModelMappingUtils.createDeleteServiceReply(input, ResponseCodes.FINAL_ACK_YES,
+                        LogMessages.SERVICE_REQUEST_REJECTED, ResponseCodes.RESPONSE_FAILED));
+    }
 
+    private ListenableFuture<RpcResult<TempServiceDeleteOutput>> doInvoke(TempServiceDeleteInput input,
+            ServiceRequestQueue.ServiceRequestHandle handle) {
+        String commonId = input.getCommonId();
         /*
          * Upon receipt of service-deleteService RPC, service header and sdnc-request
          * header compliance are verified.
@@ -63,6 +78,7 @@ public class TempServiceDeleteImpl implements TempServiceDelete {
             );
         if (!serviceHandlerCheckResult.hasPassed()) {
             LOG.warn(TEMP_SERVICE_DELETE_MSG, LogMessages.ABORT_SERVICE_NON_COMPLIANT);
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.SERVICE_NON_COMPLIANT, ResponseCodes.RESPONSE_FAILED);
@@ -75,6 +91,7 @@ public class TempServiceDeleteImpl implements TempServiceDelete {
             this.serviceDataStoreOperations.getTempService(commonId);
         if (serviceOpt.isEmpty()) {
             LOG.error(TEMP_SERVICE_DELETE_MSG, LogMessages.serviceNotInDS(commonId));
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.serviceNotInDS(commonId), ResponseCodes.RESPONSE_FAILED);
@@ -95,11 +112,14 @@ public class TempServiceDeleteImpl implements TempServiceDelete {
                         service);
         if (output == null) {
             LOG.error(TEMP_SERVICE_DELETE_MSG, LogMessages.RENDERER_DELETE_FAILED);
+            handle.completed();
             return ModelMappingUtils.createDeleteServiceReply(
                     input, ResponseCodes.FINAL_ACK_YES,
                     LogMessages.RENDERER_DELETE_FAILED, ResponseCodes.RESPONSE_FAILED);
         }
         LOG.info("RPC tempServiceDelete in progress...");
+        // renderer delete handed over to the asynchronous notification chain; the
+        // request completes when the PCE cancel-resource-reserve chain finishes
         ConfigurationResponseCommon common = output.getConfigurationResponseCommon();
         return ModelMappingUtils.createDeleteServiceReply(
                 input, common.getAckFinalIndicator(),
