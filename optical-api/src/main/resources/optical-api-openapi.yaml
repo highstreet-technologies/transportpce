@@ -140,6 +140,49 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataproviderOutputServices'
+  /read-service-log:
+    post:
+      summary: Filtered, paginated service-log query (odlux dataprovider format)
+      description: |
+        Returns transportPCE service log entries
+        (transportpce-service-log:service-logs/service-log, operational
+        datastore) in the odlux dataprovider envelope. One log entry per
+        asynchronous service request (service-create, service-delete, ...)
+        with its current state (QUEUED, RUNNING, SUCCESS, FAILED). Entries
+        are retained after completion, so the log is the primary source for
+        the final result of asynchronous service operations.
+        The log entries inside data are in RFC7951 format.
+      operationId: readServiceLog
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DataproviderInput'
+      responses:
+        '200':
+          description: Service log page in dataprovider envelope
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DataproviderOutputServiceLogs'
+  /queue-status:
+    get:
+      summary: Service request queue status
+      description: |
+        Returns the current state of the transportPCE service request queue
+        (transportpce-service-log:service-queue, operational datastore) as
+        a bare RFC7951 object. Indicates whether a service request is
+        currently in flight and how many requests are still waiting, so
+        clients can decide whether service computations are still running.
+      operationId: getQueueStatus
+      responses:
+        '200':
+          description: Current service request queue status
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceQueueStatus'
   /rests/operations/org-openroadm-service:service-create:
     post:
       summary: OpenROADM service-create RPC
@@ -600,6 +643,117 @@ components:
                 $ref: '#/components/schemas/Service'
             pagination:
               $ref: '#/components/schemas/DataproviderPaginationOut'
+    ServiceLogEntry:
+      type: object
+      description: |
+        RFC7951 entry of transportpce-service-log service-logs/service-log.
+        One entry per asynchronous service request.
+      required:
+        - log-id
+        - service-name
+        - action
+        - status
+        - timestamp
+      properties:
+        log-id:
+          type: string
+          description: Unique log entry id (UUID), assigned by the request queue
+        service-name:
+          type: string
+          description: Name of the service this request refers to
+        action:
+          type: string
+          description: Request action that produced this entry
+          enum:
+            - service-create
+            - temp-service-create
+            - service-delete
+            - temp-service-delete
+            - service-reroute
+            - service-reconfigure
+            - service-feasibility-check
+            - service-restoration
+            - service-roll
+            - service-revert
+            - service-restart
+        status:
+          type: string
+          description: Current state of the request
+          enum:
+            - QUEUED
+            - RUNNING
+            - SUCCESS
+            - FAILED
+        timestamp:
+          type: string
+          description: Date and time of the last status change (RFC 6991 date-and-time)
+        request-id:
+          type: string
+          description: Echo of the sdnc-request-header request-id of the triggering RPC
+        status-message:
+          type: string
+          description: Details of the current state; failure reason when status is FAILED
+      example:
+        log-id: 3f6a1c2e-8b4d-4e6f-9a2b-7c5d1e8f0a4b
+        service-name: svc-Ulm-Muen-100
+        action: service-create
+        status: FAILED
+        timestamp: '2026-12-09T14:32:07+01:00'
+        request-id: req-2026-12-09-0007
+        status-message: PCE path computation failed !
+    DataproviderOutputServiceLogs:
+      type: object
+      description: odlux dataprovider response envelope for service log entries
+      required:
+        - data-provider:output
+      properties:
+        data-provider:output:
+          type: object
+          properties:
+            data:
+              type: array
+              description: Service log entries in RFC7951 format
+              items:
+                $ref: '#/components/schemas/ServiceLogEntry'
+            pagination:
+              $ref: '#/components/schemas/DataproviderPaginationOut'
+    ServiceQueueStatus:
+      type: object
+      description: |
+        RFC7951 object of transportpce-service-log service-queue
+        (operational datastore). Current state of the service request
+        queue.
+      properties:
+        busy:
+          type: boolean
+          description: True if a service request is currently in flight (RUNNING)
+        current-service-name:
+          type: string
+          description: Service name of the request currently in flight (omitted if idle)
+        current-action:
+          type: string
+          description: Action of the request currently in flight (omitted if idle)
+          enum:
+            - service-create
+            - temp-service-create
+            - service-delete
+            - temp-service-delete
+            - service-reroute
+            - service-reconfigure
+            - service-feasibility-check
+            - service-restoration
+            - service-roll
+            - service-revert
+            - service-restart
+        queued-count:
+          type: integer
+          format: int32
+          description: Number of requests waiting in the queue (not counting the one in flight)
+      example:
+        busy: true
+        current-service-name: svc-Ulm-Muen-100
+        current-action: service-create
+        queued-count: 2
     SdncRequestHeader:
       type: object
       description: SDNC request header of an OpenROADM RPC (mandatory)

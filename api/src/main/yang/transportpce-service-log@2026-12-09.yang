@@ -1,0 +1,199 @@
+module transportpce-service-log {
+  yang-version 1.1;
+  namespace "http://org/opendaylight/transportpce/servicelog";
+  prefix org-opendaylight-transportpce-servicelog;
+
+  import ietf-yang-types {
+    prefix ietf-yang-types;
+    revision-date 2013-07-15;
+  }
+
+  organization
+    "transportPCE";
+  contact
+    "transportPCE committers - ODL";
+  description
+    "YANG model of the transportPCE service log.
+
+     The service log tracks every asynchronous service request
+     (service-create, service-delete, service-reroute, ...) processed by the
+     transportPCE servicehandler request queue. One log entry is created when
+     a request is accepted (state QUEUED) and updated as it progresses
+     (RUNNING) until it reaches a terminal state (SUCCESS or FAILED). This
+     allows northbound clients (odlux-nx) to display progress and the final
+     result of service operations that are processed asynchronously in the
+     backend.
+
+     Copyright © 2026 Highstreet Technologies and others.  All rights reserved.
+
+     This program and the accompanying materials are made available under the
+     terms of the Eclipse Public License v1.0 which accompanies this distribution,
+     and is available at http://www.eclipse.org/legal/epl-v10.html";
+
+  revision 2026-12-09 {
+    description
+      "Initial version. Service request log and service queue status.";
+  }
+
+  typedef service-log-action {
+    type enumeration {
+      enum service-create {
+        value 1;
+      }
+      enum temp-service-create {
+        value 2;
+      }
+      enum service-delete {
+        value 3;
+      }
+      enum temp-service-delete {
+        value 4;
+      }
+      enum service-reroute {
+        value 5;
+      }
+      enum service-reconfigure {
+        value 6;
+      }
+      enum service-feasibility-check {
+        value 7;
+      }
+      enum service-restoration {
+        value 8;
+      }
+      enum service-roll {
+        value 9;
+      }
+      enum service-revert {
+        value 10;
+      }
+      enum service-restart {
+        value 11;
+      }
+    }
+    description
+      "Service request action that produced the log entry. Matches the
+       rpc-action values of the org-openroadm-service RPCs and the request
+       types serialized by the servicehandler request queue.";
+  }
+
+  typedef service-log-state {
+    type enumeration {
+      enum QUEUED {
+        value 1;
+        description
+          "Request accepted by the service request queue, waiting to be
+           dispatched.";
+      }
+      enum RUNNING {
+        value 2;
+        description
+          "Request is currently being processed (PCE computation and/or
+           renderer device configuration in flight).";
+      }
+      enum SUCCESS {
+        value 3;
+        description
+          "Request finished successfully.";
+      }
+      enum FAILED {
+        value 4;
+        description
+          "Request failed; status-message carries the reason.";
+      }
+    }
+    description
+      "Lifecycle state of a logged service request.";
+  }
+
+  container service-logs {
+    config false;
+    description
+      "Log of service requests processed by the servicehandler request
+       queue. Entries are created on request acceptance, updated on every
+       status change and retained after completion so clients can poll the
+       result of asynchronous operations.";
+    list service-log {
+      key "log-id";
+      description
+        "One service request. The same service-name may appear in many
+         entries (e.g. create followed by delete, or repeated retries);
+         log-id is the only unique key.";
+      leaf log-id {
+        type string;
+        description
+          "Unique log entry identifier (UUID). Assigned by the service
+           request queue when the request is accepted.";
+      }
+      leaf service-name {
+        type string;
+        mandatory true;
+        description
+          "Name of the service the request refers to.";
+      }
+      leaf action {
+        type service-log-action;
+        mandatory true;
+        description
+          "Action of the request.";
+      }
+      leaf status {
+        type service-log-state;
+        mandatory true;
+        description
+          "Current state of the request.";
+      }
+      leaf timestamp {
+        type ietf-yang-types:date-and-time;
+        mandatory true;
+        description
+          "Date and time of the last status change of this entry
+           (creation time for a QUEUED entry).";
+      }
+      leaf request-id {
+        type string;
+        description
+          "Echo of the sdnc-request-header request-id of the triggering
+           RPC, if one was provided. Allows correlation with the client
+           request.";
+      }
+      leaf status-message {
+        type string;
+        description
+          "Human readable details of the current state. For status FAILED
+           this carries the failure reason (e.g. PCE path computation
+           failed, renderer implementation failed, request timed out).";
+      }
+    }
+  }
+
+  container service-queue {
+    config false;
+    description
+      "Current state of the service request queue. Lets clients determine
+       whether service requests are still waiting or in flight, e.g. to
+       decide whether a service list refresh is meaningful yet.";
+    leaf busy {
+      type boolean;
+      description
+        "True if a service request is currently in flight (RUNNING).";
+    }
+    leaf current-service-name {
+      type string;
+      description
+        "Service name of the request currently in flight. Empty if the
+         queue is idle.";
+    }
+    leaf current-action {
+      type service-log-action;
+      description
+        "Action of the request currently in flight.";
+    }
+    leaf queued-count {
+      type uint16;
+      description
+        "Number of accepted requests waiting in the queue (not counting
+         the request currently in flight).";
+    }
+  }
+}
