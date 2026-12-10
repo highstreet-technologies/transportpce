@@ -15,9 +15,9 @@ info:
     name: Eclipse Public License 1.0
     url: https://www.eclipse.org/legal/epl-v10.html
 servers:
-  - url: http://localhost:8181/optical-api
+  - url: http://localhost:8181
 paths:
-  /nodes:
+  /optical-api/nodes:
     get:
       summary: All port-mapping nodes
       description: |
@@ -34,7 +34,7 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/PortMappingNode'
-  /nodes/{nodeId}:
+  /optical-api/nodes/{nodeId}:
     get:
       summary: Single port-mapping node
       description: |
@@ -52,7 +52,7 @@ paths:
                 $ref: '#/components/schemas/PortMappingNode'
         '404':
           $ref: '#/components/responses/NotFound'
-  /nodes/{nodeId}/ports:
+  /optical-api/nodes/{nodeId}/ports:
     get:
       summary: Port mappings of a node
       description: |
@@ -71,7 +71,7 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/PortMapping'
-  /links/uuids={uuids}:
+  /optical-api/links/uuids={uuids}:
     get:
       summary: Links by device-discovery UUID
       description: |
@@ -97,7 +97,7 @@ paths:
                 type: array
                 items:
                   $ref: '#/components/schemas/NetworkLink'
-  /read-link-list:
+  /optical-api/read-link-list:
     post:
       summary: Filtered, paginated link query (odlux dataprovider format)
       description: |
@@ -119,7 +119,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataproviderOutputLinks'
-  /read-service-list:
+  /optical-api/read-service-list:
     post:
       summary: Filtered, paginated service query (odlux dataprovider format)
       description: |
@@ -140,7 +140,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataproviderOutputServices'
-  /read-service-log:
+  /optical-api/read-service-log:
     post:
       summary: Filtered, paginated service-log query (odlux dataprovider format)
       description: |
@@ -166,7 +166,7 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/DataproviderOutputServiceLogs'
-  /queue-status:
+  /optical-api/queue-status:
     get:
       summary: Service request queue status
       description: |
